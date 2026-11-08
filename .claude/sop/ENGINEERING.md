@@ -23,6 +23,18 @@
 - [ ] **No silent failures** — handle or surface errors; never swallow them.
 - [ ] **No orphaned dead code** — remove imports/vars/functions *your* change made unused; leave pre-existing dead code unless asked.
 
+## Context — orient before editing
+
+An agent writes code that fits only as far as it understands the code around it. Get the right context, not the most context.
+
+- **Check state.** Look for `AGENTS.md` at the project root. If it is missing, offer once to create it from `~/.claude/templates/AGENTS.md` (new project) or to reconstruct it from the code, marked `Status: Reconstructed` (existing project). Don't start writing until the operator says yes.
+- **Orient first.** Read `AGENTS.md`. Then read the files you will change, their callers, and one existing example of the pattern you are following. Before calling a library API, check the installed version in the lockfile — a "hallucinated" function is often a version mismatch.
+- **In an unfamiliar codebase,** explain the repo back in plain language and list your assumptions before editing. If intent, done-criteria or constraints are unclear, interview the operator first.
+- **Retrieve, don't dump.** Load only what the task needs and search rather than read whole trees. Irrelevant files compete with relevant ones, and material buried mid-context is attended to least. Hand wide exploration to a subagent so the main context stays small.
+- **One task per session.** Start fresh between unrelated tasks. When a session is long or ending, leave a short handoff note: done, next, open questions, key files, and commands run and files changed.
+- **When a doc and the code disagree,** trust the code and the operator's current instruction, then offer to correct the doc.
+- **Write back.** After a task, append newly learned conventions, commands and gotchas to `AGENTS.md`. Fixes that took more than one attempt still go to `docs/troubleshooting.md`.
+
 ## Library dependency selection
 
 Before adding a new library, compare it against the alternatives — including "write it ourselves" and "use the platform/stdlib" — on total lifecycle cost, not just lines of code saved today.

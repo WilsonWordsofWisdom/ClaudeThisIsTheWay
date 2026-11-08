@@ -157,6 +157,7 @@ the existing system for a record of what was originally decided.
 ```
 your-project/
 ├─ CLAUDE.md              ← optional: project-specific overrides (stack, ports, conventions)
+├─ AGENTS.md              ← commands, repo map, conventions and gotchas the agent reads before editing
 └─ docs/
    ├─ PRD.md              ← what you're building and why
    ├─ decisions.md        ← dated log of decisions, and the reasoning behind them
@@ -171,7 +172,10 @@ To start a project with blank versions of these:
 
 ```bash
 cp -R ~/.claude/docs <your-project>/docs
+cp ~/.claude/templates/AGENTS.md <your-project>/AGENTS.md
 ```
+
+Claude Code reads `CLAUDE.md`, so a project `CLAUDE.md` should reference `AGENTS.md` (one line).
 
 `PRD.md`, `design.md`, and `architecture.md` each carry a **Status** — *Authored* (written
 with you at the time), *Reconstructed* (inferred from existing code), or *Draft*.

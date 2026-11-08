@@ -10,6 +10,7 @@ lifecycle rather than written once (see `~/.claude/CLAUDE.md` §5).
 | `design.md` | `sop/DESIGN_GUIDE.md` | Current layouts, key screens, visual language |
 | `architecture.md` | `sop/ARCHITECTURE.md` | Current Mermaid diagram of the system |
 | `troubleshooting.md` | `sop/ENGINEERING.md` | Problems that recur: symptom, cause, fix, dead ends |
+| `AGENTS.md` (project root, from `templates/`) | `sop/ENGINEERING.md` | Commands, repo map, conventions, off-limits paths and gotchas the agent reads before editing |
 | `tests/*.feature` | `sop/TESTING.md` | Gherkin scenarios, one file per PRD journey |
 | `ArchitectureDiagram.drawio` | `docs/ArchitectureDiagram.drawio` | Detailed architecture diagram used alongside architecture.md |
 
