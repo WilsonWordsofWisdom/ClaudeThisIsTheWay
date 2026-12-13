@@ -35,6 +35,19 @@ An agent writes code that fits only as far as it understands the code around it.
 - **When a doc and the code disagree,** trust the code and the operator's current instruction, then offer to correct the doc.
 - **Write back.** After a task, append newly learned conventions, commands and gotchas to `AGENTS.md`. Fixes that took more than one attempt still go to `docs/troubleshooting.md`.
 
+## Scale the agent to the task
+
+A multi-agent workflow runs many fresh-context agents in parallel and verifies their output. It costs several times the tokens of a single agent and pays off only on wide work. (In Claude Code this is ultracode mode: type `ultracode` in a prompt for one task; turn the session toggle off with `/effort ultracode off`.)
+
+- **Default to one agent.** Most tasks — single-file edits, quick questions, small bug fixes — gain little or nothing from more agents.
+- **Escalate only when the work is wide and each piece is checkable:** codebase-wide audits, many-file migrations (each agent in its own worktree), research that cross-checks many sources, or reviewing a plan from several independent angles.
+- **Don't escalate** for tightly coupled changes to shared code, or for anything that needs the operator's input partway through — a run takes no input once it starts.
+- **Suggest, don't start.** When a task qualifies, say so and let the operator decide; the operator triggers the run and owns its cost. Prefer the per-prompt trigger over leaving a session-wide toggle on.
+- **Pilot on a small slice first** and watch token use before running wide.
+- **Checks decide, not agreement.** Tests, type-checks and schemas settle a result; several agents agreeing does not. Report anything a verifier couldn't check as *unverified*, not as fine.
+- **Keep the output reviewable.** If the result is more than a human can review and no automated checks cover it, scope down.
+- **Shipped workflow:** `/audit-verify` runs an audit with adversarial verification (`~/.claude/workflows/audit-verify.js`). Its agents are told to stay read-only, but that is an instruction, not enforcement — run it in a normal permission mode, not bypass/auto-accept.
+
 ## Library dependency selection
 
 Before adding a new library, compare it against the alternatives — including "write it ourselves" and "use the platform/stdlib" — on total lifecycle cost, not just lines of code saved today.

@@ -202,3 +202,20 @@ It finds repo-visible gaps. **It is not certification** — it doesn't replace t
 process or IDSC/CISO sign-off.
 
 </details>
+
+<details>
+<summary><b>Multi-agent workflows (ultracode)</b></summary>
+
+<br>
+
+Claude Code can run a task as a multi-agent workflow (type `ultracode` in a prompt). It
+costs several times the tokens of a normal session, so this setup never turns it on for
+you — Claude suggests it only for wide, checkable work, and you decide.
+
+One saved workflow ships with this setup and installs to `~/.claude/workflows/`, so it is
+available in every project: `/audit-verify` audits the current repo and adversarially
+verifies each finding. Its agents are told not to change anything, but they inherit your
+session's permissions, so run it in a normal permission mode. When to use multi-agent work
+is in `ENGINEERING.md`; its safety rules are in `AGENT_SECURITY.md`.
+
+</details>
