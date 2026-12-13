@@ -59,6 +59,7 @@ Verify's report must be **scenario-driven**: one row per scenario in `docs/tests
 
 - **Restart to a clean/fresh state** before running the Verify pass — don't continue from whatever state Build-stage testing left behind.
 - **End with a "what remains unverified" list**, scoped to what the feature/acceptance-criteria file doesn't cover. This distinguishes "not tested" from "not written into the spec at all" — itself a useful signal.
+- **A fresh-context verifier agent** is a valid way to make the Verify pass independent of the context that built the code (see `ENGINEERING.md`, *Scale the agent to the task*). Agents agreeing with each other is not evidence; the tests and observed behaviour are.
 
 ## Verification checklist
 
