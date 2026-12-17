@@ -247,8 +247,25 @@ export DECISION_ENDPOINT="https://<your-foundry-resource>.services.ai.azure.com"
 export DECISION_API_KEY="<from the Foundry deployment page>"
 export DECISION_MODEL="<your deployment name>"
 # Optional: DECISION_PROVIDER=systemone for Jev / other /v1/systemone APIs (default: foundry)
+# Optional: DECISION_PATH=/some/path if the gateway serves decisions at a different path
 # Optional: DECISION_THRESHOLD=0.8
 ```
+
+**Already using a model router** (OpenRouter, an AI gateway) for Claude, with
+`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` (or `ANTHROPIC_API_KEY`) set? Then you only
+need the decision model's name on that router:
+
+```bash
+export DECISION_MODEL="microsoft/microsoft-decision-1.1"   # the router's id for the model
+```
+
+With no `DECISION_ENDPOINT` / `DECISION_API_KEY` set, the tools check once per session whether
+your router answers decision requests (at `/v1/decisions`, `/v1/systemone` or
+`/typesafe/v1/systemone`, or at `DECISION_PATH` if you set it) and, if it does, use your
+existing key for them. The key is only ever sent to that same router, over HTTPS, and never
+to `anthropic.com` (which has no decision endpoint). If nothing answers, nothing runs. This
+doesn't apply when Claude runs through Bedrock, Vertex or a Claude subscription — there is no
+router key to reuse, so set `DECISION_ENDPOINT` and `DECISION_API_KEY` instead.
 
 **2. Wire in the router** by adding this to `~/.claude/settings.json`, merged into any `hooks`
 you already have (the installer never touches your settings):
@@ -257,7 +274,7 @@ you already have (the installer never touches your settings):
 {
   "hooks": {
     "UserPromptSubmit": [
-      { "hooks": [ { "type": "command", "command": "python3 ~/.claude/hooks/decision-router.py", "timeout": 5 } ] }
+      { "hooks": [ { "type": "command", "command": "python3 ~/.claude/hooks/decision-router.py", "timeout": 10 } ] }
     ]
   }
 }

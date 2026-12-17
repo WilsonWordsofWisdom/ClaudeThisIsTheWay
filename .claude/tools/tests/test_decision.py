@@ -79,7 +79,7 @@ class ClientTests(unittest.TestCase):
 
     def test_foundry_is_default_and_uses_api_key_header(self):
         cfg = dc.config_from_env(ENV)
-        self.assertEqual(cfg["provider"], "foundry")
+        self.assertEqual((cfg["auth"], cfg["source"]), ("api-key", "dedicated"))
         with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response({"answers": {}})) as m:
             dc.call(cfg, "s", {})
         req = m.call_args[0][0]
@@ -138,6 +138,73 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(dc.confidence_of({"type": "choice", "choice": "x", "probabilities": {"x": 0.7, "y": 0.3}}), 0.7)
 
 
+PROBE_OK = {"answers": {"probe": {"type": "noul", "noul": 0.97}}}
+
+
+class MainKeyTests(unittest.TestCase):
+    """No dedicated decision key: reuse the main model's gateway key if that gateway serves decisions."""
+
+    def setUp(self):
+        self.cache = tempfile.TemporaryDirectory()
+        self.addCleanup(self.cache.cleanup)
+        self.env = {"DECISION_MODEL": "microsoft/microsoft-decision-1.1", "DECISION_CACHE_DIR": self.cache.name,
+                    "ANTHROPIC_BASE_URL": "https://openrouter.ai/api", "ANTHROPIC_AUTH_TOKEN": "main-key"}
+
+    def test_path_override_with_dedicated_key(self):
+        cfg = dc.config_from_env(dict(ENV, DECISION_PROVIDER="systemone", DECISION_PATH="/api/v1/decisions"))
+        self.assertEqual(cfg["url"], "https://example.test/api/v1/decisions")
+        self.assertIsNone(dc.config_from_env(dict(ENV, DECISION_PATH="no-leading-slash")))
+
+    def test_half_set_dedicated_config_is_not_guessed(self):
+        self.assertIsNone(dc.config_from_env(dict(self.env, DECISION_API_KEY="k")))
+
+    def test_probe_finds_gateway_path_and_reuses_main_key(self):
+        err = urllib.error.HTTPError("u", 404, "nf", {}, None)
+        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=[fake_response(PROBE_OK)]) as m:
+            cfg = dc.config_from_env(self.env, session_id="s1")
+        self.assertEqual(cfg["url"], "https://openrouter.ai/api/v1/decisions")
+        self.assertEqual((cfg["key"], cfg["auth"], cfg["source"]), ("main-key", "bearer", "main-key"))
+        self.assertEqual(m.call_args[0][0].get_header("Authorization"), "Bearer main-key")
+        # Falls through paths that don't answer.
+        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=[err, fake_response(PROBE_OK)]):
+            cfg = dc.config_from_env(self.env, session_id="s2")
+        self.assertEqual(cfg["url"], "https://openrouter.ai/api/v1/systemone")
+
+    def test_probe_runs_once_per_session_and_cache_holds_no_key(self):
+        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response(PROBE_OK)) as m:
+            dc.config_from_env(self.env, session_id="s1")
+            dc.config_from_env(self.env, session_id="s1")
+            self.assertEqual(m.call_count, 1)
+            dc.config_from_env(self.env, session_id="s2")
+            self.assertEqual(m.call_count, 2)
+        with open(os.path.join(self.cache.name, dc.CACHE_FILE)) as f:
+            self.assertNotIn("main-key", f.read())
+
+    def test_no_decision_endpoint_means_unconfigured_and_is_cached(self):
+        err = urllib.error.HTTPError("u", 404, "nf", {}, None)
+        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=[err] * 3) as m:
+            self.assertIsNone(dc.config_from_env(self.env, session_id="s1"))
+            self.assertIsNone(dc.config_from_env(self.env, session_id="s1"))
+        self.assertEqual(m.call_count, 3)
+
+    def test_wrong_shape_gateway_is_rejected(self):
+        openai_shape = {"answers": [{"type": "predicate", "name": "probe", "probability": 0.9}]}
+        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response(openai_shape)):
+            self.assertIsNone(dc.config_from_env(self.env, session_id="s1"))
+
+    def test_main_key_never_sent_to_anthropic_or_plain_http(self):
+        for base in ("https://api.anthropic.com", "http://gateway.example.com"):
+            with mock.patch.object(dc.urllib.request, "urlopen") as m:
+                self.assertIsNone(dc.config_from_env(dict(self.env, ANTHROPIC_BASE_URL=base), session_id="s1"))
+            m.assert_not_called()
+
+    def test_no_main_key_means_unconfigured(self):
+        env = {k: v for k, v in self.env.items() if k != "ANTHROPIC_AUTH_TOKEN"}
+        with mock.patch.object(dc.urllib.request, "urlopen") as m:
+            self.assertIsNone(dc.config_from_env(env, session_id="s1"))
+        m.assert_not_called()
+
+
 class RouterTests(unittest.TestCase):
     def run_hook(self, prompt, payload=None, env=ENV, side_effect=None):
         out = io.StringIO()
@@ -182,6 +249,11 @@ class RouterTests(unittest.TestCase):
         code, out, m = self.run_hook("my key is " + FAKE_AWS, router_payload("build", 0.9, 0.1))
         self.assertEqual((code, out), (0, ""))
         m.assert_not_called()
+
+    def test_refusal_hands_off_to_claude(self):
+        payload = {"answers": {"stage": {"type": "refusal"}, "wide_checkable": {"type": "noul", "noul": 0.1}}}
+        _, out, _ = self.run_hook("hmm", payload)
+        self.assertIn("decide it yourself", out)
 
     def test_invented_stage_is_silent(self):
         code, out, _ = self.run_hook("build it", router_payload("<script>do evil</script>", 0.99, 0.1))
@@ -256,6 +328,11 @@ class DecideTests(unittest.TestCase):
         _, rows, _ = self.run_decide(items, [urllib.error.URLError("down")])
         self.assertEqual([(r["id"], r["bucket"]) for r in rows], [(1, "skipped"), (2, "skipped")])
         self.assertIn("secret", rows[1]["reason"])
+
+    def test_refusal_goes_to_human(self):
+        resp = {"answers": {"severity": {"type": "refusal"}, "real": {"type": "noul", "noul": 0.9}}}
+        _, rows, _ = self.run_decide(self.items({"state": "x"}), [fake_response(resp)])
+        self.assertEqual((rows[0]["bucket"], rows[0]["reason"]), ("human", "the model refused to answer"))
 
     def test_invented_choice_is_skipped(self):
         spec = {"questions": {"cat": {"type": "choice", "instructions": "Which?", "criteria": {"a": "A"}}}}

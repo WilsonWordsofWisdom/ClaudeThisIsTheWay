@@ -26,6 +26,7 @@ import decision_client as dc  # noqa: E402  (path set above so the hook works fr
 MAX_PROMPT_CHARS = 2000   # only the start of a prompt is sent
 TIMEOUT_SECONDS = 3.0     # a slow API must never hold the prompt up for long
 NONE_STAGE = "none"
+HANDOFF = "Prompt router unsure of the lifecycle stage: decide it yourself from the SOP router in CLAUDE.md."
 
 # stage key -> (what the model is told it means, the SOP Claude should consult)
 STAGES = {
@@ -67,14 +68,17 @@ def route(cfg, prompt):
     qs = questions()
     resp = dc.call(cfg, prompt[:MAX_PROMPT_CHARS], qs, timeout=TIMEOUT_SECONDS)
     answers = resp["answers"]
-    for name, q in qs.items():
-        dc.check_answer(q, answers.get(name))
+    try:
+        for name, q in qs.items():
+            dc.check_answer(q, answers.get(name))
+    except dc.Refusal:
+        return HANDOFF, resp  # the model declined: leave the call to Claude
     stage = answers["stage"]
     lines = []
     stage_value, stage_conf = dc.value_of(stage), dc.confidence_of(stage)
 
     if stage_value == dc.CANNOT_TELL or stage_conf < cfg["threshold"]:
-        lines.append("Prompt router unsure of the lifecycle stage: decide it yourself from the SOP router in CLAUDE.md.")
+        lines.append(HANDOFF)
     elif stage_value != NONE_STAGE and stage_value in STAGES:
         lines.append("Prompt router: this looks like %s work (confidence %.2f). Consult ~/.claude/sop/%s."
                      % (stage_value.capitalize(), stage_conf, STAGES[stage_value][1]))
@@ -89,14 +93,16 @@ def route(cfg, prompt):
 
 def run_hook(stdin, stdout, env=None):
     """Hook entry point. Always returns 0; any problem means 'say nothing'."""
-    cfg = dc.config_from_env(env)
-    if cfg is None:
-        return 0
     try:
-        prompt = json.load(stdin).get("prompt") or ""
+        event = json.load(stdin)
+        prompt = event.get("prompt") or ""
     except (ValueError, AttributeError):
         return 0
     if not prompt.strip() or dc.looks_secret(prompt):
+        return 0
+    # The session id lets a main-key gateway probe run once per session, not on every prompt.
+    cfg = dc.config_from_env(env, session_id=event.get("session_id"))
+    if cfg is None:
         return 0
     try:
         text, _ = route(cfg, prompt)
@@ -111,8 +117,10 @@ def run_eval(path, env=None):
     """Score the router on labeled prompts and print the go/no-go result. Returns 0 on GO."""
     cfg = dc.config_from_env(env)
     if cfg is None:
-        print("Not configured: set DECISION_ENDPOINT, DECISION_API_KEY and DECISION_MODEL.")
+        print("Not configured: set DECISION_MODEL plus either DECISION_ENDPOINT and DECISION_API_KEY, "
+              "or a main-model gateway (ANTHROPIC_BASE_URL) that serves decisions.")
         return 2
+    print("decision endpoint: %s  (%s config)" % (cfg["url"], cfg["source"]))
     total = acted = correct = unsure = errors = tokens = 0
     latencies = []
     pairs = []  # (confidence, was_correct) for every real stage answer, to check calibration
@@ -131,6 +139,9 @@ def run_eval(path, env=None):
         stage = resp["answers"].get("stage")
         try:
             dc.check_answer(questions()["stage"], stage)
+        except dc.Refusal:
+            unsure += 1  # a refusal hands off to Claude, the same as "unsure"
+            continue
         except dc.DecisionError:
             errors += 1
             continue

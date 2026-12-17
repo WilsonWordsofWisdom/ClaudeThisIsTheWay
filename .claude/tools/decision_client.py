@@ -5,13 +5,23 @@ Used by the prompt router hook (~/.claude/hooks/decision-router.py) and the bulk
 ("Hand repeated fixed-answer judgments to a decision model").
 
 Configuration is environment-only, so nothing secret is ever written to a file:
+  DECISION_MODEL      Deployment / model name (required in every mode)
   DECISION_ENDPOINT   Foundry resource endpoint, or another provider's base URL
   DECISION_API_KEY    API key
-  DECISION_MODEL      Deployment / model name
   DECISION_PROVIDER   "foundry" (default) or "systemone" (Jev and compatible APIs)
+  DECISION_PATH       Optional path override, for gateways that serve the same request
+                      shape somewhere else (e.g. OpenRouter's /api/v1/decisions)
   DECISION_THRESHOLD  Minimum confidence the router acts on (default 0.8)
-Unset endpoint, key or model means "not configured": callers do nothing. So does an
-endpoint that isn't https:// — the key and the text would otherwise travel unencrypted.
+  DECISION_CACHE_DIR  Where the main-key probe result is cached (default ~/.claude/cache)
+
+Two ways to be configured:
+  1. Dedicated: DECISION_ENDPOINT + DECISION_API_KEY + DECISION_MODEL.
+  2. Main model key: no DECISION_ENDPOINT/DECISION_API_KEY, but DECISION_MODEL is set and the
+     main model goes through a gateway (ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN or
+     ANTHROPIC_API_KEY). The gateway is probed for a decision endpoint once per session;
+     if one answers, the main key is used for it. The key is only ever sent to the host it
+     already belongs to, never to anthropic.com (which has no decision endpoint).
+Anything else — or an endpoint that isn't https:// — means "not configured": callers do nothing.
 
 Standard library only (Python 3.9+), so there is no third-party package to vet.
 """
@@ -21,6 +31,7 @@ import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 # Provider presets: request path and how the API key is sent.
@@ -30,6 +41,14 @@ PROVIDERS = {
 }
 DEFAULT_PROVIDER = "foundry"
 DEFAULT_THRESHOLD = 0.8
+
+# Main-key mode: paths tried on the gateway's base URL, in order, and the probe itself.
+MAIN_KEY_PROBE_PATHS = ("/v1/decisions", "/v1/systemone", "/typesafe/v1/systemone")
+PROBE_TIMEOUT_SECONDS = 1.5
+PROBE_STATE = "Hello there."
+PROBE_QUESTIONS = {"probe": {"type": "noul", "instructions": "Is this text a greeting?"}}
+CACHE_FILE = "decision-probe.json"
+NO_DECISION_HOSTS = ("anthropic.com",)  # main-model hosts known to have no decision endpoint
 
 # The label added to every choice question so the model never has to force a pick.
 CANNOT_TELL = "cannot_tell"
@@ -53,25 +72,108 @@ class DecisionError(Exception):
     """Any failure talking to the decision API; callers fail open on it."""
 
 
-def config_from_env(env=None):
-    """Return the provider config from the environment, or None when not configured."""
+class Refusal(DecisionError):
+    """The model declined to answer; callers route the item to a human (or to Claude)."""
+
+
+def config_from_env(env=None, session_id=None):
+    """Return the request config from the environment, or None when not configured.
+
+    `session_id` lets the main-key probe run once per Claude Code session; without one
+    the probe runs on every call (decide runs once, so that is one probe per run).
+    """
     env = os.environ if env is None else env
-    endpoint = env.get("DECISION_ENDPOINT", "").strip()
-    key = env.get("DECISION_API_KEY", "").strip()
     model = env.get("DECISION_MODEL", "").strip()
-    if not (endpoint and key and model):
+    if not model:
         return None
-    if not endpoint.lower().startswith("https://"):
-        return None  # never send the key or the text over plain HTTP
-    provider = env.get("DECISION_PROVIDER", DEFAULT_PROVIDER).strip().lower() or DEFAULT_PROVIDER
-    if provider not in PROVIDERS:
-        return None  # an unknown provider is treated as unconfigured, never guessed at
     try:
         threshold = float(env.get("DECISION_THRESHOLD", DEFAULT_THRESHOLD))
     except ValueError:
         threshold = DEFAULT_THRESHOLD
-    return {"endpoint": endpoint.rstrip("/"), "key": key, "model": model,
-            "provider": provider, "threshold": threshold}
+    path = env.get("DECISION_PATH", "").strip()
+    if path and not path.startswith("/"):
+        return None
+
+    endpoint = env.get("DECISION_ENDPOINT", "").strip()
+    key = env.get("DECISION_API_KEY", "").strip()
+    if endpoint or key:
+        # Dedicated config: both halves must be present; a half-set config is never guessed at.
+        if not (endpoint and key) or not is_https(endpoint):
+            return None
+        provider = env.get("DECISION_PROVIDER", DEFAULT_PROVIDER).strip().lower() or DEFAULT_PROVIDER
+        if provider not in PROVIDERS:
+            return None
+        preset = PROVIDERS[provider]
+        return {"url": endpoint.rstrip("/") + (path or preset["path"]), "auth": preset["auth"],
+                "key": key, "model": model, "threshold": threshold, "source": "dedicated"}
+    return main_key_config(env, model, threshold, path, session_id)
+
+
+def is_https(url):
+    return url.lower().startswith("https://")
+
+
+def main_key_config(env, model, threshold, path, session_id):
+    """Reuse the main model's gateway key if that same gateway answers decision requests."""
+    base = env.get("ANTHROPIC_BASE_URL", "").strip().rstrip("/")
+    key = (env.get("ANTHROPIC_AUTH_TOKEN") or env.get("ANTHROPIC_API_KEY") or "").strip()
+    if not (base and key) or not is_https(base):
+        return None
+    host = (urllib.parse.urlparse(base).hostname or "").lower()
+    if not host or any(host == h or host.endswith("." + h) for h in NO_DECISION_HOSTS):
+        return None  # the key's home has no decision endpoint, so it is never sent anywhere
+
+    cache = read_cache(env)
+    entry = cache.get(base)
+    if session_id and entry and entry.get("session") == session_id and entry.get("for_path") == path:
+        found = entry.get("path")
+    else:
+        found = probe(base, key, model, [path] if path else MAIN_KEY_PROBE_PATHS)
+        if session_id:
+            cache[base] = {"session": session_id, "path": found, "for_path": path}
+            write_cache(env, cache)
+    if not found:
+        return None
+    return {"url": base + found, "auth": "bearer", "key": key, "model": model,
+            "threshold": threshold, "source": "main-key"}
+
+
+def probe(base, key, model, paths):
+    """Return the first path on `base` that answers a well-formed decision request, or None."""
+    for path in paths:
+        cfg = {"url": base + path, "auth": "bearer", "key": key, "model": model}
+        try:
+            resp = call(cfg, PROBE_STATE, PROBE_QUESTIONS, timeout=PROBE_TIMEOUT_SECONDS)
+            check_answer(PROBE_QUESTIONS["probe"], resp["answers"].get("probe"))
+            return path
+        except Refusal:
+            return path  # a refusal is still a well-formed answer from a decision endpoint
+        except DecisionError:
+            continue
+    return None
+
+
+def cache_path(env):
+    return os.path.join(env.get("DECISION_CACHE_DIR") or os.path.expanduser("~/.claude/cache"), CACHE_FILE)
+
+
+def read_cache(env):
+    """The probe cache: {base_url: {"session", "path", "for_path"}}. Never holds a key."""
+    try:
+        with open(cache_path(env)) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_cache(env, cache):
+    try:
+        os.makedirs(os.path.dirname(cache_path(env)), exist_ok=True)
+        with open(cache_path(env), "w") as f:
+            json.dump(cache, f)
+    except OSError:
+        pass  # no cache just means probing again next time
 
 
 def looks_secret(text):
@@ -100,14 +202,13 @@ def call(cfg, state, questions, timeout=3.0, retries=0, backoff=1.0):
     Retries only on HTTP 429 (rate limited), with exponential backoff. Raises
     DecisionError on every other failure so callers can fail open.
     """
-    preset = PROVIDERS[cfg["provider"]]
     headers = {"Content-Type": "application/json"}
-    if preset["auth"] == "api-key":
+    if cfg["auth"] == "api-key":
         headers["api-key"] = cfg["key"]
     else:
         headers["Authorization"] = "Bearer " + cfg["key"]
     body = json.dumps({"model": cfg["model"], "state": state, "questions": questions}).encode("utf-8")
-    url = cfg["endpoint"] + preset["path"]
+    url = cfg["url"]
 
     for attempt in range(retries + 1):
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
@@ -134,6 +235,8 @@ def check_answer(question, answer):
     probabilities must lie in [0, 1], so nothing the API invents reaches Claude.
     """
     kind = question.get("type")
+    if isinstance(answer, dict) and answer.get("type") == "refusal":
+        raise Refusal("model refused to answer")
     if not isinstance(answer, dict) or answer.get("type") != kind:
         raise DecisionError("answer type does not match question")
     try:

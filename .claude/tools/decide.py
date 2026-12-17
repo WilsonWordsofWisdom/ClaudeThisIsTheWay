@@ -97,6 +97,8 @@ def judge(cfg, state, questions, thresholds, shuffle=False):
                           "confidence": round(dc.confidence_of(raw[name]), 4),
                           "probabilities": raw[name].get("probabilities")}
                    for name in questions}
+    except dc.Refusal:
+        return {"bucket": "human", "answers": {}, "reason": "the model refused to answer"}, 0
     except (dc.DecisionError, KeyError, TypeError, ValueError) as e:
         return {"bucket": "skipped", "answers": {}, "reason": "API failure: %s" % e}, 0
     result = {"bucket": bucket_for(answers, thresholds), "answers": answers, "reason": None}
@@ -162,10 +164,14 @@ def main(argv=None, env=None):
         return 0
     if not args.out:
         ap.error("--out is required unless --estimate is given")
-    cfg = dc.config_from_env(env)
+    env = os.environ if env is None else env
+    cfg = dc.config_from_env(env, session_id=env.get("CLAUDE_SESSION_ID"))
     if cfg is None:
-        print("Not configured: set DECISION_ENDPOINT, DECISION_API_KEY and DECISION_MODEL.", file=sys.stderr)
+        print("Not configured: set DECISION_MODEL plus either DECISION_ENDPOINT and DECISION_API_KEY, "
+              "or a main-model gateway (ANTHROPIC_BASE_URL) that serves decisions.", file=sys.stderr)
         return 2
+    if cfg["source"] == "main-key":
+        print("Using the main model's gateway key for decisions: %s" % cfg["url"], file=sys.stderr)
 
     counts = {"auto": 0, "escalate": 0, "human": 0, "skipped": 0}
     tokens = 0
