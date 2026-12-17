@@ -1,0 +1,56 @@
+{"prompt": "Help me write a PRD for a staff leave-booking app", "stage": "discovery"}
+{"prompt": "Who are the target users for this feature and what problem does it solve?", "stage": "discovery"}
+{"prompt": "Define success metrics and a north star for our onboarding flow", "stage": "discovery"}
+{"prompt": "What should be out of scope for the MVP of the grants portal?", "stage": "discovery"}
+{"prompt": "Draft the critical user journeys for a citizen applying for a permit", "stage": "discovery"}
+{"prompt": "Turn these meeting notes into product requirements", "stage": "discovery"}
+{"prompt": "What data classification applies to the case-management system we're scoping?", "stage": "discovery"}
+{"prompt": "Mock up the dashboard screen for the leave app", "stage": "design"}
+{"prompt": "Make the signup form accessible for screen readers", "stage": "design"}
+{"prompt": "What should the empty state look like on the search page?", "stage": "design"}
+{"prompt": "Pick a colour palette and type scale for the portal", "stage": "design"}
+{"prompt": "Redesign the settings page layout so it works on mobile", "stage": "design"}
+{"prompt": "Review this screen for Material Design consistency", "stage": "design"}
+{"prompt": "Design the error and loading states for the upload flow", "stage": "design"}
+{"prompt": "Propose an architecture for the permit system on Azure", "stage": "architecture"}
+{"prompt": "Draw a container diagram of our services", "stage": "architecture"}
+{"prompt": "Should we use a queue or direct HTTP between the API and the worker?", "stage": "architecture"}
+{"prompt": "Model the data for applications, applicants and reviewers", "stage": "architecture"}
+{"prompt": "Which Azure resources do we need for this and roughly what will they cost?", "stage": "architecture"}
+{"prompt": "Update the C4 component view after we split the billing module", "stage": "architecture"}
+{"prompt": "How should we scale this for 10x traffic at month end?", "stage": "architecture"}
+{"prompt": "Fix the null pointer error in auth.py line 42", "stage": "build"}
+{"prompt": "Add pagination to the /applications endpoint", "stage": "build"}
+{"prompt": "Refactor the payment service to remove the duplicated retry logic", "stage": "build"}
+{"prompt": "Write a commit message and open a PR for these changes", "stage": "build"}
+{"prompt": "Why does this function throw KeyError when the list is empty?", "stage": "build"}
+{"prompt": "Implement the CSV export button", "stage": "build"}
+{"prompt": "Rename the UserDTO class everywhere and update imports", "stage": "build"}
+{"prompt": "Write Gherkin scenarios for the leave-request journey", "stage": "verify"}
+{"prompt": "Run the test suite and tell me what fails", "stage": "verify"}
+{"prompt": "Check the checkout flow against the acceptance criteria", "stage": "verify"}
+{"prompt": "Add an E2E test for logging in with MFA", "stage": "verify"}
+{"prompt": "What edge cases are missing from these tests?", "stage": "verify"}
+{"prompt": "Do a clean-state verify pass on the permit feature", "stage": "verify"}
+{"prompt": "Did the regression suite pass before this merge?", "stage": "verify"}
+{"prompt": "Scan the repo for hardcoded secrets", "stage": "harden"}
+{"prompt": "Review this endpoint for SQL injection", "stage": "harden"}
+{"prompt": "Run an OWASP Top 10 review of the API", "stage": "harden"}
+{"prompt": "Audit our dependencies for known vulnerabilities", "stage": "harden"}
+{"prompt": "Check this system against IM8 controls", "stage": "harden"}
+{"prompt": "Is our session handling vulnerable to fixation?", "stage": "harden"}
+{"prompt": "Do a security review of the file-upload handler", "stage": "harden"}
+{"prompt": "Set up analytics events for the onboarding funnel", "stage": "measure"}
+{"prompt": "Build an SLO dashboard for the API", "stage": "measure"}
+{"prompt": "Where do users drop off in the application journey?", "stage": "measure"}
+{"prompt": "Define HEART metrics for the portal", "stage": "measure"}
+{"prompt": "How do we measure our north star after launch?", "stage": "measure"}
+{"prompt": "Add latency and error-rate tracking to the dashboard", "stage": "measure"}
+{"prompt": "Report weekly active users from last month's data", "stage": "measure"}
+{"prompt": "Thanks, that's great", "stage": "none"}
+{"prompt": "What's the difference between a list and a tuple in Python?", "stage": "none"}
+{"prompt": "Can you explain what OAuth is in simple terms?", "stage": "none"}
+{"prompt": "Good morning!", "stage": "none"}
+{"prompt": "What time zone is Canberra in?", "stage": "none"}
+{"prompt": "Summarise this article for me", "stage": "none"}
+{"prompt": "Who won the football last night?", "stage": "none"}

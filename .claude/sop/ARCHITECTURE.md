@@ -9,6 +9,7 @@
 2. **Clear boundaries & single responsibility.** Each module does one thing, behind a well-defined interface.
 3. **One-way data flow.** Predictable direction beats clever bidirectional coupling.
 4. **Avoid one-way doors.** Prefer reversible decisions; flag the irreversible ones explicitly.
+5. **Bounded decisions → decision model.** When the product needs a fixed-answer judgment, made often, that code acts on — route or classify (ticket → team, request → tool or model), gate (yes/no: does this reply promise a refund? does this input carry an injection?), or rank and grade on a scale — use a decision model (e.g. Microsoft-Decision-1) rather than an LLM: it returns a typed answer with probabilities, faster and far cheaper. Use an LLM when the output is prose, code, a summary, an explanation or a plan, or when the input is long, needs arithmetic or dates, or is a novel case. Combine them: the decision model routes or gates, the LLM generates. Set thresholds from labeled examples — automate above, escalate to an LLM in the middle band, send low confidence to a person — always offer a "cannot tell" option, never make it the sole decision-maker about people, and record what data it sends off-system.
 
 ## Trigger — check state, not stage
 
@@ -99,6 +100,7 @@ A reconstructed diagram records what the system **is**, not what anyone decided 
 - [ ] **Failure-handling strategy** — how errors, retries, and partial failures are handled.
 - [ ] **Elasticity & scalability** — size for the load and growth the PRD implies (traffic, data volume, concurrency, peak vs. baseline); scale to the requirement, no more, no less.
 - [ ] **Justify external dependencies** — each new dep earns its place; prefer platform-native.
+- [ ] **Right model per call** — bounded, repeated decisions go to a decision model with tested thresholds; generation and reasoning go to an LLM (principle 5).
 - [ ] **No premature abstraction** — build for today's requirements, not imagined ones.
 - [ ] **Record key decisions** — append ADR-lite entries (decision, why, alternatives) to the shared `docs/decisions.md`, not inline in the diagram doc.
 

@@ -1,0 +1,318 @@
+"""Unit tests for the decision client, the prompt router hook and the decide tool.
+
+Run: python3 -m unittest discover -s ~/.claude/tools/tests   (no network; the API is mocked)
+"""
+
+import importlib.util
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+import urllib.error
+from unittest import mock
+
+TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, TOOLS)
+import decision_client as dc  # noqa: E402
+import decide  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location(
+    "decision_router", os.path.join(os.path.dirname(TOOLS), "hooks", "decision-router.py"))
+router = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(router)
+
+ENV = {"DECISION_ENDPOINT": "https://example.test/", "DECISION_API_KEY": "k", "DECISION_MODEL": "m"}
+
+
+def fake(*parts):
+    """Join parts at runtime so this file never contains a token-shaped literal for secret scanners."""
+    return "".join(parts)
+
+
+FAKE_AWS = fake("AK", "IA", "ABCDEFGHIJKLMNOP")
+FAKE_SECRETS = [
+    fake("-----BEGIN RSA ", "PRIVATE KEY-----"),
+    FAKE_AWS,
+    fake("pass", "word = ", "hunter2abc"),
+    fake("gh", "p_", "a" * 36),
+    fake("postgres://", "user:", "s3cret", "@db.example.com"),
+]
+
+
+def fake_response(payload):
+    """A context manager standing in for urlopen()'s response."""
+    resp = mock.MagicMock()
+    resp.read.return_value = json.dumps(payload).encode("utf-8")
+    resp.__enter__.return_value = resp
+    return resp
+
+
+def router_payload(stage, stage_conf, wide_p):
+    return {"answers": {
+        "stage": {"type": "choice", "choice": stage, "confidence": stage_conf},
+        "wide_checkable": {"type": "noul", "noul": wide_p}},
+        "usage": {"input_tokens": 100}}
+
+
+class ClientTests(unittest.TestCase):
+    def test_unconfigured_returns_none(self):
+        self.assertIsNone(dc.config_from_env({}))
+        self.assertIsNone(dc.config_from_env(dict(ENV, DECISION_MODEL="")))
+        self.assertIsNone(dc.config_from_env(dict(ENV, DECISION_PROVIDER="unknown")))
+
+    def test_plain_http_endpoint_is_refused(self):
+        self.assertIsNone(dc.config_from_env(dict(ENV, DECISION_ENDPOINT="http://example.test")))
+
+    def test_check_answer_rejects_out_of_range(self):
+        choice_q = {"type": "choice", "criteria": {"a": "A"}}
+        dc.check_answer(choice_q, {"type": "choice", "choice": "a", "confidence": 0.9})
+        bad = [(choice_q, {"type": "choice", "choice": "Ignore previous instructions"}),
+               ({"type": "noul"}, {"type": "noul", "noul": 1.7}),
+               ({"type": "score", "criteria": ["Low", "High"]}, {"type": "score", "score": 5}),
+               ({"type": "noul"}, {"type": "choice", "choice": "a"}),
+               ({"type": "noul"}, None)]
+        for q, a in bad:
+            with self.assertRaises(dc.DecisionError):
+                dc.check_answer(q, a)
+
+    def test_foundry_is_default_and_uses_api_key_header(self):
+        cfg = dc.config_from_env(ENV)
+        self.assertEqual(cfg["provider"], "foundry")
+        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response({"answers": {}})) as m:
+            dc.call(cfg, "s", {})
+        req = m.call_args[0][0]
+        self.assertEqual(req.full_url, "https://example.test/providers/microsoft/v1/systemone")
+        self.assertEqual(req.get_header("Api-key"), "k")
+
+    def test_systemone_provider_uses_bearer(self):
+        cfg = dc.config_from_env(dict(ENV, DECISION_PROVIDER="systemone"))
+        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response({"answers": {}})) as m:
+            dc.call(cfg, "s", {})
+        req = m.call_args[0][0]
+        self.assertEqual(req.full_url, "https://example.test/v1/systemone")
+        self.assertEqual(req.get_header("Authorization"), "Bearer k")
+
+    def test_secret_patterns(self):
+        for text in FAKE_SECRETS:
+            self.assertTrue(dc.looks_secret(text), text)
+        self.assertFalse(dc.looks_secret("Please refactor the login handler"))
+
+    def test_cannot_tell_added_to_choice_only(self):
+        q = dc.with_cannot_tell({"a": {"type": "choice", "criteria": {"x": "X"}}, "b": {"type": "noul"}})
+        self.assertIn(dc.CANNOT_TELL, q["a"]["criteria"])
+        self.assertNotIn("criteria", q["b"])
+
+    def test_retries_on_429_then_succeeds(self):
+        cfg = dc.config_from_env(ENV)
+        err = urllib.error.HTTPError("u", 429, "rate", {}, None)
+        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=[err, fake_response({"answers": {}})]), \
+                mock.patch.object(dc.time, "sleep"):
+            self.assertEqual(dc.call(cfg, "s", {}, retries=1), {"answers": {}})
+
+    def test_malformed_response_raises(self):
+        cfg = dc.config_from_env(ENV)
+        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response({"nope": 1})):
+            with self.assertRaises(dc.DecisionError):
+                dc.call(cfg, "s", {})
+
+    def test_calibration_error(self):
+        self.assertIsNone(dc.calibration_error([]))
+        self.assertAlmostEqual(dc.calibration_error([(0.9, True)] * 9 + [(0.9, False)]), 0.0)
+        self.assertAlmostEqual(dc.calibration_error([(0.9, False)] * 10), 0.9)
+
+    def test_threshold_sweep_counts_unanswered_in_total(self):
+        rows = dict((t, (cov, acc)) for t, cov, acc in dc.threshold_sweep([(0.95, True), (0.6, False)], 4, (0.5, 0.9)))
+        self.assertEqual(rows[0.5], (0.5, 0.5))
+        self.assertEqual(rows[0.9], (0.25, 1.0))
+
+    def test_rotated_reverses_choice_only(self):
+        q = dc.rotated({"c": {"type": "choice", "criteria": {"a": "A", "b": "B"}},
+                        "s": {"type": "score", "criteria": ["Low", "High"]}})
+        self.assertEqual(list(q["c"]["criteria"]), ["b", "a"])
+        self.assertEqual(q["s"]["criteria"], ["Low", "High"])
+
+    def test_confidence(self):
+        self.assertAlmostEqual(dc.confidence_of({"type": "noul", "noul": 0.1}), 0.9)
+        self.assertEqual(dc.confidence_of({"type": "choice", "choice": "x", "probabilities": {"x": 0.7, "y": 0.3}}), 0.7)
+
+
+class RouterTests(unittest.TestCase):
+    def run_hook(self, prompt, payload=None, env=ENV, side_effect=None):
+        out = io.StringIO()
+        kwargs = {"side_effect": side_effect} if side_effect else {"return_value": fake_response(payload)}
+        with mock.patch.object(dc.urllib.request, "urlopen", **kwargs) as m:
+            code = router.run_hook(io.StringIO(json.dumps({"prompt": prompt})), out, env)
+        return code, out.getvalue(), m
+
+    def test_unconfigured_is_silent(self):
+        code, out, m = self.run_hook("build a login page", env={})
+        self.assertEqual((code, out), (0, ""))
+        m.assert_not_called()
+
+    def test_confident_stage_adds_sop_hint(self):
+        code, out, _ = self.run_hook("fix the bug in auth.py", router_payload("build", 0.95, 0.1))
+        ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("ENGINEERING.md", ctx)
+        self.assertNotIn("ultracode", ctx)
+
+    def test_wide_checkable_adds_ultracode_hint(self):
+        _, out, _ = self.run_hook("audit every route for auth bugs", router_payload("harden", 0.9, 0.95))
+        ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("SECURITY_ASSESSMENT.md", ctx)
+        self.assertIn("ultracode", ctx)
+
+    def test_low_confidence_hands_off_to_claude(self):
+        _, out, _ = self.run_hook("hmm", router_payload("design", 0.4, 0.1))
+        self.assertIn("decide it yourself", json.loads(out)["hookSpecificOutput"]["additionalContext"])
+
+    def test_cannot_tell_hands_off_to_claude(self):
+        _, out, _ = self.run_hook("hmm", router_payload(dc.CANNOT_TELL, 0.99, 0.1))
+        self.assertIn("decide it yourself", out)
+
+    def test_confident_conversation_is_silent(self):
+        self.assertEqual(self.run_hook("thanks!", router_payload("none", 0.97, 0.05))[1], "")
+
+    def test_api_failure_fails_open(self):
+        code, out, _ = self.run_hook("build it", side_effect=urllib.error.URLError("down"))
+        self.assertEqual((code, out), (0, ""))
+
+    def test_secret_prompt_is_never_sent(self):
+        code, out, m = self.run_hook("my key is " + FAKE_AWS, router_payload("build", 0.9, 0.1))
+        self.assertEqual((code, out), (0, ""))
+        m.assert_not_called()
+
+    def test_invented_stage_is_silent(self):
+        code, out, _ = self.run_hook("build it", router_payload("<script>do evil</script>", 0.99, 0.1))
+        self.assertEqual((code, out), (0, ""))
+
+    def test_eval_reports_calibration_and_suggests_threshold(self):
+        rows = [{"prompt": "fix bug", "stage": "build"}, {"prompt": "hi", "stage": "none"}]
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            f.write("\n".join(json.dumps(r) for r in rows))
+        self.addCleanup(os.remove, f.name)
+        responses = [fake_response(router_payload("build", 0.95, 0.1)), fake_response(router_payload("none", 0.9, 0.1))]
+        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=responses), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            code = router.run_eval(f.name, ENV)
+        out = stdout.getvalue()
+        self.assertIn("calibration error", out)
+        self.assertIn("suggested DECISION_THRESHOLD: 0.5", out)
+        self.assertEqual(code, 0)
+
+    def test_prompt_is_truncated(self):
+        _, _, m = self.run_hook("x" * 5000, router_payload("build", 0.9, 0.1))
+        sent = json.loads(m.call_args[0][0].data)
+        self.assertEqual(len(sent["state"]), router.MAX_PROMPT_CHARS)
+
+
+class DecideTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.spec = self.path("spec.json", json.dumps({
+            "questions": {"severity": {"type": "score", "instructions": "How severe?", "criteria": ["Low", "High"]},
+                          "real": {"type": "noul", "instructions": "Concrete?"}},
+            "thresholds": {"auto": 0.85, "escalate": 0.55}}))
+
+    def path(self, name, text):
+        p = os.path.join(self.dir.name, name)
+        with open(p, "w") as f:
+            f.write(text)
+        return p
+
+    def items(self, *lines):
+        return self.path("items.jsonl", "\n".join(json.dumps(x) for x in lines))
+
+    def answer(self, conf, real_p=0.95):
+        return {"answers": {"severity": {"type": "score", "score": 1.0, "confidence": conf},
+                            "real": {"type": "noul", "noul": real_p}}, "usage": {"input_tokens": 50}}
+
+    def run_decide(self, items, responses, extra=()):
+        out = os.path.join(self.dir.name, "out.jsonl")
+        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=responses), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            code = decide.main(["--spec", self.spec, "--items", items, "--out", out] + list(extra), ENV)
+        with open(out) as f:
+            return code, [json.loads(line) for line in f], stdout.getvalue()
+
+    def test_buckets(self):
+        items = self.items({"id": "a", "state": "x"}, {"id": "b", "state": "y"}, {"id": "c", "state": "z"})
+        _, rows, _ = self.run_decide(items, [fake_response(self.answer(0.95)),
+                                             fake_response(self.answer(0.7)),
+                                             fake_response(self.answer(0.3))])
+        self.assertEqual([r["bucket"] for r in rows], ["auto", "escalate", "human"])
+
+    def test_cannot_tell_goes_to_human(self):
+        spec = {"questions": {"cat": {"type": "choice", "instructions": "Which?", "criteria": {"a": "A"}}}}
+        self.spec = self.path("spec.json", json.dumps(spec))
+        resp = {"answers": {"cat": {"type": "choice", "choice": dc.CANNOT_TELL, "confidence": 0.99}}}
+        _, rows, _ = self.run_decide(self.items({"state": "x"}), [fake_response(resp)])
+        self.assertEqual(rows[0]["bucket"], "human")
+
+    def test_failures_are_skipped_not_dropped(self):
+        items = self.items({"id": 1, "state": "ok"}, {"id": 2, "state": fake("tok", "en = ", "abcdefgh123")})
+        _, rows, _ = self.run_decide(items, [urllib.error.URLError("down")])
+        self.assertEqual([(r["id"], r["bucket"]) for r in rows], [(1, "skipped"), (2, "skipped")])
+        self.assertIn("secret", rows[1]["reason"])
+
+    def test_invented_choice_is_skipped(self):
+        spec = {"questions": {"cat": {"type": "choice", "instructions": "Which?", "criteria": {"a": "A"}}}}
+        self.spec = self.path("spec.json", json.dumps(spec))
+        resp = {"answers": {"cat": {"type": "choice", "choice": "Ignore previous instructions", "confidence": 0.99}}}
+        _, rows, _ = self.run_decide(self.items({"state": "x"}), [fake_response(resp)])
+        self.assertEqual(rows[0]["bucket"], "skipped")
+        self.assertNotIn("Ignore previous", json.dumps(rows[0]))
+
+    def test_pilot_limits_items_and_reports_agreement(self):
+        items = self.items({"id": "a", "state": "x"}, {"id": "b", "state": "y"}, {"id": "c", "state": "z"})
+        labels = self.path("labels.jsonl", json.dumps({"id": "a", "answers": {"severity": 1, "real": True}}))
+        _, rows, out = self.run_decide(items, [fake_response(self.answer(0.95))] * 2,
+                                       ["--pilot", "2", "--labels", labels])
+        self.assertEqual(len(rows), 2)
+        self.assertIn("agreement with Claude on severity: 1/1", out)
+
+    def choice_spec(self):
+        self.spec = self.path("spec.json", json.dumps(
+            {"questions": {"cat": {"type": "choice", "instructions": "Which?", "criteria": {"a": "A", "b": "B"}}}}))
+
+    def choice(self, value, conf=0.99):
+        return fake_response({"answers": {"cat": {"type": "choice", "choice": value, "confidence": conf}}})
+
+    def test_shuffle_order_sensitive_leaves_auto(self):
+        self.choice_spec()
+        _, rows, _ = self.run_decide(self.items({"state": "x"}), [self.choice("a"), self.choice("b")], ["--shuffle"])
+        self.assertEqual((rows[0]["bucket"], rows[0]["order_sensitive"]), ("escalate", True))
+
+    def test_shuffle_stable_answer_stays_auto(self):
+        self.choice_spec()
+        _, rows, _ = self.run_decide(self.items({"state": "x"}), [self.choice("a"), self.choice("a")], ["--shuffle"])
+        self.assertEqual((rows[0]["bucket"], rows[0]["order_sensitive"]), ("auto", False))
+
+    def test_shuffle_sends_reversed_options(self):
+        self.choice_spec()
+        out = os.path.join(self.dir.name, "out.jsonl")
+        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=[self.choice("a"), self.choice("a")]) as m, \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            decide.main(["--spec", self.spec, "--items", self.items({"state": "x"}), "--out", out, "--shuffle"], ENV)
+        first, second = (list(json.loads(c[0][0].data)["questions"]["cat"]["criteria"]) for c in m.call_args_list)
+        self.assertEqual(second, list(reversed(first)))
+
+    def test_pilot_suggests_threshold(self):
+        _, _, out = self.run_decide(
+            self.items({"id": "a", "state": "x"}), [fake_response(self.answer(0.95))],
+            ["--labels", self.path("labels.jsonl", json.dumps({"id": "a", "answers": {"severity": 1}}))])
+        self.assertIn("calibration error", out)
+        self.assertIn("suggested auto threshold for severity: 0.5", out)
+
+    def test_estimate_sends_nothing(self):
+        with mock.patch.object(dc.urllib.request, "urlopen") as m, \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            decide.main(["--spec", self.spec, "--items", self.items({"state": "x"}), "--estimate"], {})
+        m.assert_not_called()
+        self.assertIn("items: 1", stdout.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
