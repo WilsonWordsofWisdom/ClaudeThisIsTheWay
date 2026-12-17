@@ -47,6 +47,23 @@ A multi-agent workflow runs many fresh-context agents in parallel and verifies t
 - **Checks decide, not agreement.** Tests, type-checks and schemas settle a result; several agents agreeing does not. Report anything a verifier couldn't check as *unverified*, not as fine.
 - **Keep the output reviewable.** If the result is more than a human can review and no automated checks cover it, scope down.
 - **Shipped workflow:** `/audit-verify` runs an audit with adversarial verification (`~/.claude/workflows/audit-verify.js`). Its agents are told to stay read-only, but that is an instruction, not enforcement — run it in a normal permission mode, not bypass/auto-accept.
+- **Not every call needs an LLM.** Repeated fixed-answer judgments can go to a decision model instead — see below.
+
+## Hand repeated fixed-answer judgments to a decision model
+
+When you are about to make the **same judgment over many items**, and the answer is **yes/no, one option from a fixed list, or a point on a scale**, use `decide` (`~/.claude/tools/decide.py`) instead of judging each item yourself — triaging findings by severity, labeling tickets or requirements, grading answers against a rubric, screening pages for injection, or any other task of that shape. All four must hold:
+
+1. **Same question, many items** — roughly 50 or more, each judged independently against identical criteria.
+2. **Fixed answer set** — every possible answer can be written down in advance, including "cannot tell".
+3. **Short, self-contained items** — each is judged from its own content; none needs reasoning across items, arithmetic, dates, or a written justification.
+4. **Errors are tolerable or checkable** — a wrong answer is caught downstream, or the result only orders work for a person or for you.
+
+If any fails, judge the items yourself. `decide` only works when the `DECISION_*` environment variables are set; if they aren't, judge the items yourself and say so.
+
+- **Write good questions.** One atomic question per judgment — split "is it severe and real?" into two, and combine the answers in code. Give the item as compact JSON facts rather than prose, and drop fields you don't have rather than sending nulls. Write each option's criteria as observable cues ("names a file and line that exists"), not vague labels ("valid"). Never ask it to compute what code can — counts, dates, sums, lookups are done in code and passed in as facts.
+- **Ask first.** Run `--estimate`, then tell the operator the item count, what data will be sent and the estimated cost, and get a yes — the data leaves the machine.
+- **Pilot.** Judge about 20 items yourself, run `--pilot 20 --labels` and report agreement, calibration error and the suggested `auto` threshold; set the spec's thresholds from it. If agreement is low or no threshold reaches the target, stop and tell the operator. For choice questions, add `--shuffle` to the pilot: answers that change when the options are reordered mean the question is badly framed.
+- **Run, then close the loop.** Act on `auto`; re-judge `escalate` yourself; hand `human` to the operator; handle `skipped` yourself; spot-check a sample of `auto`. Say plainly which results came from the decision model.
 
 ## Library dependency selection
 

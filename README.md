@@ -219,3 +219,76 @@ session's permissions, so run it in a normal permission mode. When to use multi-
 is in `ENGINEERING.md`; its safety rules are in `AGENT_SECURITY.md`.
 
 </details>
+
+<details>
+<summary><b>Decision models (Microsoft-Decision-1 and compatible)</b></summary>
+
+<br>
+
+A decision model answers a fixed question — yes/no, pick one, or a score — with
+probabilities instead of text, in well under a second and at a fraction of an LLM's cost.
+This setup uses one in two places, and **neither does anything until you configure it**:
+
+- **Prompt router** (`~/.claude/hooks/decision-router.py`) — on each prompt, asks which
+  lifecycle stage it's about and whether it's wide enough for a multi-agent run, then adds a
+  short hint for Claude. It never blocks; if it's unsure, it leaves the call to Claude.
+- **`decide`** (`~/.claude/tools/decide.py`) — Claude hands it the same fixed question over many
+  items (triaging findings, labeling tickets, grading answers). Claude asks you before sending
+  anything. When it applies is in `ENGINEERING.md`.
+
+Both skip anything that looks like a secret and send only to the provider you configure.
+
+**Requires** Python 3 (built into macOS; Windows users install it).
+
+**1. Set these in your shell profile or secret manager** — never in a file you commit:
+
+```bash
+export DECISION_ENDPOINT="https://<your-foundry-resource>.services.ai.azure.com"
+export DECISION_API_KEY="<from the Foundry deployment page>"
+export DECISION_MODEL="<your deployment name>"
+# Optional: DECISION_PROVIDER=systemone for Jev / other /v1/systemone APIs (default: foundry)
+# Optional: DECISION_PATH=/some/path if the gateway serves decisions at a different path
+# Optional: DECISION_THRESHOLD=0.8
+```
+
+**Already using a model router** (OpenRouter, an AI gateway) for Claude, with
+`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` (or `ANTHROPIC_API_KEY`) set? Then you only
+need the decision model's name on that router:
+
+```bash
+export DECISION_MODEL="microsoft/microsoft-decision-1.1"   # the router's id for the model
+```
+
+With no `DECISION_ENDPOINT` / `DECISION_API_KEY` set, the tools check once per session whether
+your router answers decision requests (at `/v1/decisions`, `/v1/systemone` or
+`/typesafe/v1/systemone`, or at `DECISION_PATH` if you set it) and, if it does, use your
+existing key for them. The key is only ever sent to that same router, over HTTPS, and never
+to `anthropic.com` (which has no decision endpoint). If nothing answers, nothing runs. This
+doesn't apply when Claude runs through Bedrock, Vertex or a Claude subscription — there is no
+router key to reuse, so set `DECISION_ENDPOINT` and `DECISION_API_KEY` instead.
+
+**2. Wire in the router** by adding this to `~/.claude/settings.json`, merged into any `hooks`
+you already have (the installer never touches your settings):
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "python3 ~/.claude/hooks/decision-router.py", "timeout": 10 } ] }
+    ]
+  }
+}
+```
+
+**3. Check it before relying on it:**
+
+```bash
+python3 -m unittest discover -s ~/.claude/tools/tests              # offline tests
+python3 ~/.claude/hooks/decision-router.py --eval ~/.claude/tools/tests/router-eval.jsonl
+```
+
+The evaluation prints **GO** only if at least 90% of the stages it acts on are correct, it is
+unsure on no more than 25% of prompts, and p95 latency is under 1 second. **Turn it off** by
+removing the hook entry, or by unsetting `DECISION_ENDPOINT`.
+
+</details>
