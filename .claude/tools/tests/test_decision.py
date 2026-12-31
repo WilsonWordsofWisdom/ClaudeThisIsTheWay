@@ -122,6 +122,11 @@ class ClientTests(unittest.TestCase):
                 dc.call(dc.config_from_env(ENV), "s", {})
         self.assertEqual(str(ctx.exception), "example.test")
 
+    def test_broken_http_response_is_a_decision_error(self):
+        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=dc.http.client.IncompleteRead(b"")):
+            with self.assertRaises(dc.DecisionError):
+                dc.call(dc.config_from_env(ENV), "s", {})
+
     def test_malformed_response_raises(self):
         cfg = dc.config_from_env(ENV)
         with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response({"nope": 1})):
@@ -203,6 +208,23 @@ class MainKeyTests(unittest.TestCase):
         with mock.patch.object(dc.urllib.request, "urlopen", side_effect=proxy_refused()):
             with self.assertRaises(dc.Blocked):
                 dc.config_from_env(self.env, session_id="s1")
+        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response(PROBE_OK)):
+            self.assertIsNotNone(dc.config_from_env(self.env, session_id="s1"))
+
+    def write_cache(self, entry):
+        with open(os.path.join(self.cache.name, dc.CACHE_FILE), "w") as f:
+            json.dump({self.env["ANTHROPIC_BASE_URL"]: entry}, f)
+
+    def test_tampered_cache_path_cannot_redirect_the_key(self):
+        self.write_cache({"session": "s1", "path": ".evil.test/x", "for_path": ""})
+        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response(PROBE_OK)) as m:
+            cfg = dc.config_from_env(self.env, session_id="s1")
+        self.assertEqual(cfg["url"], "https://openrouter.ai/api/v1/decisions")  # re-probed, not trusted
+        for call in m.call_args_list:
+            self.assertEqual(dc.urllib.parse.urlparse(call[0][0].full_url).hostname, "openrouter.ai")
+
+    def test_malformed_cache_entry_is_ignored(self):
+        self.write_cache("not a dict")
         with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response(PROBE_OK)):
             self.assertIsNotNone(dc.config_from_env(self.env, session_id="s1"))
 

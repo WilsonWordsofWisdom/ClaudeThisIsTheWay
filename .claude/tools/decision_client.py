@@ -26,6 +26,7 @@ Anything else — or an endpoint that isn't https:// — means "not configured":
 Standard library only (Python 3.9+), so there is no third-party package to vet.
 """
 
+import http.client
 import json
 import os
 import re
@@ -134,12 +135,16 @@ def main_key_config(env, model, threshold, path, session_id):
     if not host or any(host == h or host.endswith("." + h) for h in NO_DECISION_HOSTS):
         return None  # the key's home has no decision endpoint, so it is never sent anywhere
 
+    paths = [path] if path else list(MAIN_KEY_PROBE_PATHS)
     cache = read_cache(env)
     entry = cache.get(base)
-    if session_id and entry and entry.get("session") == session_id and entry.get("for_path") == path:
-        found = entry.get("path")
+    # The cache file is outside our control: only trust a path we would have probed ourselves,
+    # so a tampered entry can never steer the key to another host (base + ".evil.test/...").
+    if (session_id and isinstance(entry, dict) and entry.get("session") == session_id
+            and entry.get("for_path") == path and entry.get("path") in [None] + paths):
+        found = entry["path"]
     else:
-        found = probe(base, key, model, [path] if path else MAIN_KEY_PROBE_PATHS)
+        found = probe(base, key, model, paths)
         if session_id:
             cache[base] = {"session": session_id, "path": found, "for_path": path}
             write_cache(env, cache)
@@ -233,7 +238,7 @@ def call(cfg, state, questions, timeout=3.0, retries=0, backoff=1.0):
                 time.sleep(backoff * (2 ** attempt))
                 continue
             raise DecisionError("HTTP %s" % e.code)
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
             if PROXY_REFUSED in str(e):
                 raise Blocked(urllib.parse.urlparse(url).hostname or url)
             raise DecisionError(type(e).__name__)
