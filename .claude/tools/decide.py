@@ -99,6 +99,8 @@ def judge(cfg, state, questions, thresholds, shuffle=False):
                    for name in questions}
     except dc.Refusal:
         return {"bucket": "human", "answers": {}, "reason": "the model refused to answer"}, 0
+    except dc.Blocked:
+        raise  # every item would fail the same way: stop and say how to allow the host
     except (dc.DecisionError, KeyError, TypeError, ValueError) as e:
         return {"bucket": "skipped", "answers": {}, "reason": "API failure: %s" % e}, 0
     result = {"bucket": bucket_for(answers, thresholds), "answers": answers, "reason": None}
@@ -165,7 +167,13 @@ def main(argv=None, env=None):
     if not args.out:
         ap.error("--out is required unless --estimate is given")
     env = os.environ if env is None else env
-    cfg = dc.config_from_env(env, session_id=env.get("CLAUDE_SESSION_ID"))
+    try:
+        # Claude Code sets CLAUDE_CODE_SESSION_ID for Bash commands, equal to the hook's session_id,
+        # so decide and the router share one main-key probe per session.
+        cfg = dc.config_from_env(env, session_id=env.get("CLAUDE_CODE_SESSION_ID"))
+    except dc.Blocked as e:
+        print(dc.BLOCKED_HINT % e, file=sys.stderr)
+        return 3
     if cfg is None:
         print("Not configured: set DECISION_MODEL plus either DECISION_ENDPOINT and DECISION_API_KEY, "
               "or a main-model gateway (ANTHROPIC_BASE_URL) that serves decisions.", file=sys.stderr)
@@ -178,7 +186,11 @@ def main(argv=None, env=None):
     results = {}
     with open(args.out, "w") as out:
         for item_id, state in items:
-            result, used = judge(cfg, state, questions, thresholds, args.shuffle)
+            try:
+                result, used = judge(cfg, state, questions, thresholds, args.shuffle)
+            except dc.Blocked as e:
+                print(dc.BLOCKED_HINT % e, file=sys.stderr)
+                return 3
             tokens += used
             counts[result["bucket"]] += 1
             results[item_id] = result

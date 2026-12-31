@@ -49,6 +49,11 @@ def fake_response(payload):
     return resp
 
 
+def proxy_refused():
+    """What urllib raises when Claude Code's sandbox proxy refuses a host."""
+    return urllib.error.URLError(OSError("Tunnel connection failed: 403 not in allowed_domains"))
+
+
 def router_payload(stage, stage_conf, wide_p):
     return {"answers": {
         "stage": {"type": "choice", "choice": stage, "confidence": stage_conf},
@@ -110,6 +115,12 @@ class ClientTests(unittest.TestCase):
         with mock.patch.object(dc.urllib.request, "urlopen", side_effect=[err, fake_response({"answers": {}})]), \
                 mock.patch.object(dc.time, "sleep"):
             self.assertEqual(dc.call(cfg, "s", {}, retries=1), {"answers": {}})
+
+    def test_proxy_refusal_raises_blocked_with_host(self):
+        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=proxy_refused()):
+            with self.assertRaises(dc.Blocked) as ctx:
+                dc.call(dc.config_from_env(ENV), "s", {})
+        self.assertEqual(str(ctx.exception), "example.test")
 
     def test_malformed_response_raises(self):
         cfg = dc.config_from_env(ENV)
@@ -187,6 +198,14 @@ class MainKeyTests(unittest.TestCase):
             self.assertIsNone(dc.config_from_env(self.env, session_id="s1"))
         self.assertEqual(m.call_count, 3)
 
+    def test_blocked_probe_raises_and_is_not_cached(self):
+        # A sandboxed decide must not leave "no endpoint" behind for the (unsandboxed) hook.
+        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=proxy_refused()):
+            with self.assertRaises(dc.Blocked):
+                dc.config_from_env(self.env, session_id="s1")
+        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response(PROBE_OK)):
+            self.assertIsNotNone(dc.config_from_env(self.env, session_id="s1"))
+
     def test_wrong_shape_gateway_is_rejected(self):
         openai_shape = {"answers": [{"type": "predicate", "name": "probe", "probability": 0.9}]}
         with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response(openai_shape)):
@@ -217,6 +236,13 @@ class RouterTests(unittest.TestCase):
         code, out, m = self.run_hook("build a login page", env={})
         self.assertEqual((code, out), (0, ""))
         m.assert_not_called()
+
+    def test_blocked_probe_is_silent(self):
+        with tempfile.TemporaryDirectory() as cache:
+            env = {"DECISION_MODEL": "m", "DECISION_CACHE_DIR": cache,
+                   "ANTHROPIC_BASE_URL": "https://gateway.example.com", "ANTHROPIC_AUTH_TOKEN": "main-key"}
+            code, out, _ = self.run_hook("build a login page", env=env, side_effect=proxy_refused())
+        self.assertEqual((code, out), (0, ""))
 
     def test_confident_stage_adds_sop_hint(self):
         code, out, _ = self.run_hook("fix the bug in auth.py", router_payload("build", 0.95, 0.1))
@@ -389,6 +415,25 @@ class DecideTests(unittest.TestCase):
             decide.main(["--spec", self.spec, "--items", self.items({"state": "x"}), "--estimate"], {})
         m.assert_not_called()
         self.assertIn("items: 1", stdout.getvalue())
+
+    def test_blocked_host_stops_with_allow_hint(self):
+        out = os.path.join(self.dir.name, "out.jsonl")
+        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=proxy_refused()) as m, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            code = decide.main(["--spec", self.spec, "--items", self.items({"state": "x"}, {"state": "y"}),
+                                "--out", out], ENV)
+        self.assertEqual(code, 3)
+        self.assertEqual(m.call_count, 1)  # stopped at the first item instead of skipping them all
+        self.assertIn("approve the network request", stderr.getvalue())
+        self.assertNotIn("allowedDomains", stderr.getvalue())  # never advise a standing allowlist entry
+        self.assertIn("example.test", stderr.getvalue())
+
+    def test_uses_claude_code_session_id(self):
+        with mock.patch.object(dc, "config_from_env", return_value=None) as cfg, \
+                mock.patch("sys.stderr", new_callable=io.StringIO):
+            decide.main(["--spec", self.spec, "--items", self.items({"state": "x"}),
+                         "--out", os.path.join(self.dir.name, "o.jsonl")], {"CLAUDE_CODE_SESSION_ID": "s1"})
+        self.assertEqual(cfg.call_args.kwargs["session_id"], "s1")
 
 
 if __name__ == "__main__":

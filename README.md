@@ -267,6 +267,12 @@ to `anthropic.com` (which has no decision endpoint). If nothing answers, nothing
 doesn't apply when Claude runs through Bedrock, Vertex or a Claude subscription — there is no
 router key to reuse, so set `DECISION_ENDPOINT` and `DECISION_API_KEY` instead.
 
+Set the `ANTHROPIC_*` variables in your shell or in `~/.claude/settings.json` under `env`.
+Claude Code ignores them in a project's `.claude/settings.json` and `settings.local.json`, so
+they never reach the tools from there. If you set `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, Claude
+Code removes credentials from hook and Bash environments, so neither key reuse nor
+`DECISION_API_KEY` works; leave the decision tools off in that case.
+
 **2. Wire in the router** by adding this to `~/.claude/settings.json`, merged into any `hooks`
 you already have (the installer never touches your settings):
 
@@ -280,6 +286,24 @@ you already have (the installer never touches your settings):
 }
 ```
 
+On **Windows**, `python3` and `~` often don't work in a hook command. Use the Python launcher
+and your full path instead (untested so far, so please tell us whether it works):
+
+```json
+{ "type": "command", "command": "py", "args": ["-3", "C:/Users/<you>/.claude/hooks/decision-router.py"], "timeout": 10 }
+```
+
+**If you use Claude Code's Bash sandbox:** the router hook runs outside the sandbox, but
+`decide` and `--eval` run inside it when Claude starts them. When they first reach the
+decision host, approve Claude Code's network request prompt for that host. The approval
+lasts for the session. Alternatively, run them yourself with the `!` prefix, which runs
+outside the sandbox. If the request is refused, the tools name the host and stop.
+
+Don't add the decision host to `sandbox.network.allowedDomains` permanently: any sandboxed
+command can send data to an allowed host. A shared host such as a model router or
+`*.services.ai.azure.com` lets an injected command send your data out through someone else's
+account on the same service.
+
 **3. Check it before relying on it:**
 
 ```bash
@@ -289,6 +313,6 @@ python3 ~/.claude/hooks/decision-router.py --eval ~/.claude/tools/tests/router-e
 
 The evaluation prints **GO** only if at least 90% of the stages it acts on are correct, it is
 unsure on no more than 25% of prompts, and p95 latency is under 1 second. **Turn it off** by
-removing the hook entry, or by unsetting `DECISION_ENDPOINT`.
+removing the hook entry, or by unsetting `DECISION_MODEL`.
 
 </details>

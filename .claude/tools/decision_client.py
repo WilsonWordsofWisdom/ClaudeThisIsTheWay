@@ -50,6 +50,12 @@ PROBE_QUESTIONS = {"probe": {"type": "noul", "instructions": "Is this text a gre
 CACHE_FILE = "decision-probe.json"
 NO_DECISION_HOSTS = ("anthropic.com",)  # main-model hosts known to have no decision endpoint
 
+# How a refused proxy tunnel shows up in urllib, e.g. from Claude Code's Bash sandbox.
+PROXY_REFUSED = "Tunnel connection failed"
+BLOCKED_HINT = ("A proxy refused the connection to %s. If this ran in Claude Code's Bash sandbox, "
+                "approve the network request for that host when Claude Code asks (it lasts for the "
+                "session), or run the command yourself with the ! prefix.")
+
 # The label added to every choice question so the model never has to force a pick.
 CANNOT_TELL = "cannot_tell"
 CANNOT_TELL_TEXT = "Not enough information to decide"
@@ -76,11 +82,16 @@ class Refusal(DecisionError):
     """The model declined to answer; callers route the item to a human (or to Claude)."""
 
 
+class Blocked(DecisionError):
+    """A proxy refused the connection (str(e) is the host); retrying won't help until it's allowed."""
+
+
 def config_from_env(env=None, session_id=None):
     """Return the request config from the environment, or None when not configured.
 
     `session_id` lets the main-key probe run once per Claude Code session; without one
     the probe runs on every call (decide runs once, so that is one probe per run).
+    Raises Blocked if a proxy refuses the probe, so the caller can say how to allow the host.
     """
     env = os.environ if env is None else env
     model = env.get("DECISION_MODEL", "").strip()
@@ -148,6 +159,8 @@ def probe(base, key, model, paths):
             return path
         except Refusal:
             return path  # a refusal is still a well-formed answer from a decision endpoint
+        except Blocked:
+            raise  # not an answer about the gateway, so it must not be cached as "no endpoint"
         except DecisionError:
             continue
     return None
@@ -221,6 +234,8 @@ def call(cfg, state, questions, timeout=3.0, retries=0, backoff=1.0):
                 continue
             raise DecisionError("HTTP %s" % e.code)
         except (urllib.error.URLError, OSError, ValueError) as e:
+            if PROXY_REFUSED in str(e):
+                raise Blocked(urllib.parse.urlparse(url).hostname or url)
             raise DecisionError(type(e).__name__)
         if not isinstance(data, dict) or not isinstance(data.get("answers"), dict):
             raise DecisionError("malformed response")
