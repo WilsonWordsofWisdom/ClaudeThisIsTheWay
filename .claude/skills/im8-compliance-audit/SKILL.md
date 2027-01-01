@@ -123,6 +123,10 @@ agency walks away not knowing they have an unfilled SSP obligation.
 
 ### 5. Produce the report
 
+The report lists the system's open weaknesses, so it never goes into a public repository's
+files, commits, issues or PR text. Give it to the operator directly, or keep it in a GitHub draft
+security advisory; see "Where findings go" in `~/.claude/sop/SECURITY_ASSESSMENT.md`.
+
 Use the structure below exactly. All sections that list control IDs use tables —
 they are easier to scan and act on than prose lists.
 
