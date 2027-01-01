@@ -2,7 +2,7 @@
 
 > Living document. Problems that **can recur**, and what actually fixed them.
 > Standard: `~/.claude/sop/ENGINEERING.md`
-> Searched before investigating any error; appended after any fix that took more than one attempt.
+> Searched before investigating any error; after any fix that took more than one attempt, an entry is proposed and appended once the operator approves.
 
 **What belongs here:** environment and tooling quirks, non-obvious root causes, and
 **dead ends** — the attempts that didn't work and why. Dead ends are the most valuable

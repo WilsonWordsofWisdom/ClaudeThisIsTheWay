@@ -59,6 +59,19 @@ Pick tools matching the project's language, framework, and cloud.
   - An **implementation plan** to fix them.
 - **Also trigger immediately** for any change touching auth, payments, or user input.
 
+## Where findings go — follow the repository's visibility
+
+A list of unfixed weaknesses is an attack plan. Check whether the repository is public (for
+example `gh repo view --json visibility`) before writing one anywhere.
+
+- **Fixed findings** can be described openly in commits and PRs, because they no longer work.
+- **Unfixed or accepted findings, gap analyses and audit reports** never go into a public
+  repository's PR text, commit messages, issues or committed files, including handover docs. Keep
+  them in a **GitHub draft security advisory** (private to the repository's admins and the people
+  they invite), and reference the advisory privately, not its contents. In a private repository,
+  the PR is fine.
+- **When unsure, treat the repository as public** and tell the operator where you put the findings.
+
 ## Regulated work — IM8 (conditional)
 
 **Only when `docs/PRD.md` declares a government data classification.** Projects with no
@@ -79,8 +92,12 @@ their flow.
   process or IDSC/CISO sign-off, and a large share of controls are *not assessable from a repo* by
   design. Say this whenever reporting results — "3 gaps found" reads as a clean bill of health on
   everything else, especially to a non-technical reader.
+- **Decision models are an off-system data flow.** The prompt router and `decide` send text to a
+  second provider. In a classified project both refuse by default; if the operator lifts that
+  (`DECISION_ALLOW_CLASSIFIED=1`), list the decision provider in the system's data flows like any
+  other processor, including where it is hosted.
 - **The report is sensitive.** It is a ranked list of weaknesses in a government system. It follows
-  the repository's visibility: never write it into a public repo, and when in doubt keep it out of
+  "Where findings go" above: never write it into a public repo, and when in doubt keep it out of
   version control.
 - **Check the catalog's freshness.** The skill reports when the control catalog was last verified.
   Carry that date into whatever you hand over — a stale catalog can misreport a control's level,
@@ -107,8 +124,8 @@ Every security fix must **not break the working product** and must be **rollback
 2. Resolve any findings that are policy questions, not code bugs (see below) first, recording the decision in `docs/decisions.md` — other fixes may depend on that answer.
 3. Fix remaining findings one at a time. Run the test suite after each. Commit message includes the finding number, e.g. `Fix #3: keep data module out of client bundle`.
 4. Restart to a clean state and re-run the scenario-driven Verify pass (see `TESTING.md`) against the acceptance-criteria file.
-5. Update the handover doc (e.g. `docs/HANDOVER.md`).
-6. Open one PR to `main` listing which findings were fixed and which were accepted (deliberately not fixed, with reasoning). Merge only after review.
+5. Update the handover doc (e.g. `docs/HANDOVER.md`) with what was fixed; unfixed findings follow "Where findings go" above.
+6. Open one PR to `main` listing which findings were fixed. Accepted findings (deliberately not fixed, with reasoning) go in the same PR only for a private repository; for a public one, record them in the draft security advisory instead (see "Where findings go"). Merge only after review.
 
 **Not every finding is a code defect.** Some are ambiguities the review surfaces that Discovery/Design never fully pinned down — e.g. "is this access restriction actually intended, or is that itself the gap?" Those need a decision, recorded in `docs/decisions.md`, not a code fix — and because other findings' fixes can depend on that decision, resolving policy questions comes before writing bug fixes, not after.
 

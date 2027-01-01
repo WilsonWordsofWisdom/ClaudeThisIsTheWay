@@ -1,6 +1,6 @@
 # <Project> — Agent Instructions
 
-> Living document. Read at the start of every task; append what you learn.
+> Living document. Read at the start of every task; propose what you learn, and append it once the operator approves.
 > Standard: `~/.claude/sop/ENGINEERING.md` (Context — orient before editing)
 > **Status:** Authored | Reconstructed | Draft — *(Reconstructed = inferred from existing code, not author-verified)*
 > **Last updated:** YYYY-MM-DD
@@ -28,5 +28,5 @@
 - Do not modify: `<path>` — <why>
 
 ## Gotchas learned
-<!-- Append as you learn. Problems that took more than one attempt belong in docs/troubleshooting.md. -->
+<!-- Append as you learn, after the operator approves. Problems that took more than one attempt belong in docs/troubleshooting.md. -->
 - YYYY-MM-DD — <gotcha>

@@ -93,12 +93,16 @@ def route(cfg, prompt):
 
 def run_hook(stdin, stdout, env=None):
     """Hook entry point. Always returns 0; any problem means 'say nothing'."""
+    env = os.environ if env is None else env
     try:
         event = json.load(stdin)
         prompt = event.get("prompt") or ""
     except (ValueError, AttributeError):
         return 0
     if not prompt.strip() or dc.looks_secret(prompt):
+        return 0
+    # Prompts in a project whose PRD declares classified data never leave the machine.
+    if dc.blocking_classification(event.get("cwd"), env):
         return 0
     # The session id lets a main-key gateway probe run once per session, not on every prompt.
     try:

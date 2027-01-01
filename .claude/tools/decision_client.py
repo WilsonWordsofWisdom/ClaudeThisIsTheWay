@@ -13,6 +13,8 @@ Configuration is environment-only, so nothing secret is ever written to a file:
                       shape somewhere else (e.g. OpenRouter's /api/v1/decisions)
   DECISION_THRESHOLD  Minimum confidence the router acts on (default 0.8)
   DECISION_CACHE_DIR  Where the main-key probe result is cached (default ~/.claude/cache)
+  DECISION_ALLOW_CLASSIFIED  Set to 1 to send from a project whose docs/PRD.md declares a
+                      classification above none / Official-Open (otherwise nothing is sent)
 
 Two ways to be configured:
   1. Dedicated: DECISION_ENDPOINT + DECISION_API_KEY + DECISION_MODEL.
@@ -28,6 +30,7 @@ Standard library only (Python 3.9+), so there is no third-party package to vet.
 
 import http.client
 import json
+import math
 import os
 import re
 import time
@@ -57,6 +60,12 @@ BLOCKED_HINT = ("A proxy refused the connection to %s. If this ran in Claude Cod
                 "approve the network request for that host when Claude Code asks (it lasts for the "
                 "session), or run the command yourself with the ! prefix.")
 
+# Data classification: a project whose docs/PRD.md declares anything else sends nothing
+# unless the operator sets DECISION_ALLOW_CLASSIFIED=1 (see blocking_classification).
+OPEN_CLASSIFICATIONS = ("none", "official-open")
+PRD_FILE = os.path.join("docs", "PRD.md")
+CLASSIFICATION_LINE = re.compile(r"(?im)^[ \t]*[-*]?[ \t]*classification[ \t]*:[ \t]*(.+?)[ \t]*$")
+
 # The label added to every choice question so the model never has to force a pick.
 CANNOT_TELL = "cannot_tell"
 CANNOT_TELL_TEXT = "Not enough information to decide"
@@ -69,10 +78,28 @@ SECRET_PATTERNS = [
     re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b"),              # Slack tokens
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),                     # sk- style API keys
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),  # JWT
-    re.compile(r"(?i)\b(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S{6,}"),
+    # Keyword assignments. No leading \b, so prefixed names (DB_PASSWORD=, AZURE_OPENAI_API_KEY=)
+    # match; the optional quotes cover JSON and quoted config ("password": "...").
+    re.compile(r"(?i)(password|passwd|secret|api[_-]?key|token|access[_-]?key)[\"']?\s*[:=]\s*[\"']?[^\s\"']{6,}"),
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),                   # Authorization: Bearer ...
+    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),                               # Google API keys
+    re.compile(r"\b[rs]k_(live|test)_[A-Za-z0-9]{16,}"),                    # Stripe keys
+    re.compile(r"\bnpm_[A-Za-z0-9]{36}\b"),                                 # npm tokens
     re.compile(r"(?i)\b(AccountKey|SharedAccessKey)=[A-Za-z0-9+/=]{20,}"),  # Azure connection strings
     re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s@]{4,}@"),         # user:pass@host URLs
 ]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect. urllib's default re-sends the auth header to whatever host a
+    3xx names (even over http), so a gateway redirecting an unknown path to a login page
+    would receive the key. A refused redirect surfaces as an HTTP 3xx error instead."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)  # still honours proxy settings (e.g. the sandbox)
 
 
 class DecisionError(Exception):
@@ -194,6 +221,33 @@ def write_cache(env, cache):
         pass  # no cache just means probing again next time
 
 
+def blocking_classification(start_dir, env):
+    """The project's declared data classification if it forbids sending, else None.
+
+    Looks for docs/PRD.md in `start_dir` and then its parents. No PRD, no classification
+    line, or the unfilled template placeholder means unclassified. A repo can only make
+    this stricter (by declaring a classification), never send more than it would anyway.
+    """
+    if env.get("DECISION_ALLOW_CLASSIFIED") == "1" or not start_dir:
+        return None
+    d = os.path.abspath(start_dir)
+    while True:
+        try:
+            with open(os.path.join(d, PRD_FILE), encoding="utf-8", errors="replace") as f:
+                m = CLASSIFICATION_LINE.search(f.read(200000))
+        except OSError:
+            m = False  # no PRD here: keep looking upward
+        if m is not False:
+            if not m or m.group(1).startswith("<"):
+                return None
+            value = m.group(1).strip("*`_ ")
+            return None if value.lower().replace(" ", "-").startswith(OPEN_CLASSIFICATIONS) else value
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
 def looks_secret(text):
     """True if the text contains something shaped like a credential."""
     return any(p.search(text) for p in SECRET_PATTERNS)
@@ -231,7 +285,7 @@ def call(cfg, state, questions, timeout=3.0, retries=0, backoff=1.0):
     for attempt in range(retries + 1):
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with OPENER.open(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             if e.code == 429 and attempt < retries:
@@ -251,8 +305,10 @@ def call(cfg, state, questions, timeout=3.0, retries=0, backoff=1.0):
 def check_answer(question, answer):
     """Raise DecisionError unless `answer` is a well-formed answer to `question`.
 
-    The response is untrusted: a choice must be one of the options we supplied and
-    probabilities must lie in [0, 1], so nothing the API invents reaches Claude.
+    The response is untrusted: a choice must be one of the options we supplied, and every
+    number (including each probability) must be finite and in range, so NaN or Infinity
+    can't slip past a threshold. Only probabilities_of() passes probabilities on, keyed by
+    labels we supplied, so no text the API invents reaches Claude.
     """
     kind = question.get("type")
     if isinstance(answer, dict) and answer.get("type") == "refusal":
@@ -261,22 +317,50 @@ def check_answer(question, answer):
         raise DecisionError("answer type does not match question")
     try:
         if kind == "noul":
-            ok = 0.0 <= float(answer["noul"]) <= 1.0
+            ok = is_unit(answer["noul"])
         elif kind == "choice":
-            criteria = question.get("criteria") or {}
-            options = criteria.keys() if isinstance(criteria, dict) else criteria
-            ok = answer["choice"] in options
+            ok = answer["choice"] in labels_of(question)
         elif kind == "score":
             levels = question.get("criteria") or []
-            ok = 0.0 <= float(answer["score"]) <= max(len(levels) - 1, 0)
+            score = float(answer["score"])
+            ok = math.isfinite(score) and 0.0 <= score <= max(len(levels) - 1, 0)
         else:
             ok = False
         if "confidence" in answer:
-            ok = ok and 0.0 <= float(answer["confidence"]) <= 1.0
-    except (KeyError, TypeError, ValueError):
+            ok = ok and is_unit(answer["confidence"])
+        if "probabilities" in answer:
+            probs = answer["probabilities"]
+            ok = ok and isinstance(probs, dict) and all(is_unit(v) for v in probs.values())
+    except (KeyError, TypeError, ValueError, ArithmeticError):
         ok = False
     if not ok:
         raise DecisionError("answer out of range for question")
+
+
+def is_unit(x):
+    """A finite number in [0, 1]. bool is excluded; NaN and Infinity fail."""
+    if isinstance(x, bool):
+        return False
+    f = float(x)
+    return math.isfinite(f) and 0.0 <= f <= 1.0
+
+
+def labels_of(question):
+    """The answer labels we supplied: choice options, or score levels by name or index."""
+    criteria = question.get("criteria") or {}
+    if question.get("type") == "choice":
+        return list(criteria.keys() if isinstance(criteria, dict) else criteria)
+    if question.get("type") == "score":
+        return list(criteria) + [str(i) for i in range(len(criteria))]
+    return []
+
+
+def probabilities_of(question, answer):
+    """The answer's probabilities, keeping only labels we supplied (call after check_answer)."""
+    probs = answer.get("probabilities")
+    if not isinstance(probs, dict):
+        return None
+    return {k: float(probs[k]) for k in labels_of(question) if k in probs}
 
 
 def value_of(answer):

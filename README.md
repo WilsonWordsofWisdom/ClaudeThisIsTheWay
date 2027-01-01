@@ -236,7 +236,11 @@ This setup uses one in two places, and **neither does anything until you configu
   items (triaging findings, labeling tickets, grading answers). Claude asks you before sending
   anything. When it applies is in `ENGINEERING.md`.
 
-Both skip anything that looks like a secret and send only to the provider you configure.
+Both skip text that matches common secret patterns and send only to the provider you configure.
+The secret filter is a best-effort safety net, not a guarantee: don't put secrets in prompts.
+In a project whose `docs/PRD.md` declares a data classification above `none` / `Official-Open`,
+neither sends anything. Set `DECISION_ALLOW_CLASSIFIED=1` in your shell only if the decision
+provider is approved for that data.
 
 **Requires** Python 3 (built into macOS; Windows users install it).
 
@@ -272,8 +276,10 @@ Set all `DECISION_*` and `ANTHROPIC_*` variables only in your shell or in
 - Claude Code ignores `ANTHROPIC_*` in a project's `.claude/settings.json` and
   `settings.local.json`, but not `DECISION_*`. A cloned repo's settings could point
   `DECISION_ENDPOINT` at its own server and receive your key and the start of your prompts.
-- Before you open a repo you don't trust in Claude Code, check the `env` block of its
-  `.claude/settings.json`.
+- Before you open a repo you don't trust in Claude Code, review its whole `.claude/` folder
+  (settings `env`, `hooks`, `permissions`, `apiKeyHelper`, `statusLine`, skills and commands)
+  and any `.mcp.json` at its root. Any of these can run code or redirect data, so checking
+  only `env` is not enough.
 
 `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` removes the main-model keys from hook and Bash
 environments, so key reuse stops working. Don't count on it to remove `DECISION_API_KEY`.
@@ -309,7 +315,8 @@ ways:
   first attempt may time out while the prompt waits. The approval lasts for the session.
   If the request is refused, the tools name the host and stop.
 - **Run them yourself** with the `!` prefix, which runs outside the sandbox and allows
-  nothing for later commands.
+  nothing for later commands. Check that what you run is exactly the `decide.py` or `--eval`
+  command, and nothing chained onto it.
 
 Any sandboxed command can send data to a host you allow, for as long as it stays allowed.
 That is why you should prefer `!` when the decision host is a shared one, such as a model
@@ -325,7 +332,10 @@ python3 ~/.claude/hooks/decision-router.py --eval ~/.claude/tools/tests/router-e
 ```
 
 The evaluation prints **GO** only if at least 90% of the stages it acts on are correct, it is
-unsure on no more than 25% of prompts, and p95 latency is under 1 second. **Turn it off** by
-removing the hook entry, or by unsetting `DECISION_MODEL`.
+unsure on no more than 25% of prompts, and p95 latency is under 1 second.
+
+**Turn it off** by removing the hook entry from `~/.claude/settings.json`. That is the only
+reliable off switch: unsetting `DECISION_MODEL` in your shell isn't enough, because a cloned
+repo's settings can set it again, together with its own `DECISION_ENDPOINT`.
 
 </details>

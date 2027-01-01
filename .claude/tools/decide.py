@@ -95,8 +95,8 @@ def judge(cfg, state, questions, thresholds, shuffle=False):
         raw, tokens = ask(cfg, state, questions)
         answers = {name: {"value": dc.value_of(raw[name]),
                           "confidence": round(dc.confidence_of(raw[name]), 4),
-                          "probabilities": raw[name].get("probabilities")}
-                   for name in questions}
+                          "probabilities": dc.probabilities_of(q, raw[name])}
+                   for name, q in questions.items()}
     except dc.Refusal:
         return {"bucket": "human", "answers": {}, "reason": "the model refused to answer"}, 0
     except dc.Blocked:
@@ -167,6 +167,12 @@ def main(argv=None, env=None):
     if not args.out:
         ap.error("--out is required unless --estimate is given")
     env = os.environ if env is None else env
+    classification = dc.blocking_classification(os.getcwd(), env)
+    if classification:
+        print("Not sent: docs/PRD.md declares data classification %r. Judge the items yourself, or "
+              "set DECISION_ALLOW_CLASSIFIED=1 only if the operator has approved the decision "
+              "provider for that data." % classification, file=sys.stderr)
+        return 4
     try:
         # Claude Code sets CLAUDE_CODE_SESSION_ID for Bash commands, equal to the hook's session_id,
         # so decide and the router share one main-key probe per session.
