@@ -238,6 +238,9 @@ This setup uses one in two places, and **neither does anything until you configu
 
 Both skip text that matches common secret patterns and send only to the provider you configure.
 The secret filter is a best-effort safety net, not a guarantee: don't put secrets in prompts.
+In a project whose `docs/PRD.md` declares a data classification above `none` / `Official-Open`,
+neither sends anything. Set `DECISION_ALLOW_CLASSIFIED=1` in your shell only if the decision
+provider is approved for that data.
 
 **Requires** Python 3 (built into macOS; Windows users install it).
 

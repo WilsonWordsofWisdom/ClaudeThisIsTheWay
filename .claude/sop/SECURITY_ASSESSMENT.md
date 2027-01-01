@@ -79,6 +79,10 @@ their flow.
   process or IDSC/CISO sign-off, and a large share of controls are *not assessable from a repo* by
   design. Say this whenever reporting results — "3 gaps found" reads as a clean bill of health on
   everything else, especially to a non-technical reader.
+- **Decision models are an off-system data flow.** The prompt router and `decide` send text to a
+  second provider. In a classified project both refuse by default; if the operator lifts that
+  (`DECISION_ALLOW_CLASSIFIED=1`), list the decision provider in the system's data flows like any
+  other processor, including where it is hosted.
 - **The report is sensitive.** It is a ranked list of weaknesses in a government system. It follows
   the repository's visibility: never write it into a public repo, and when in doubt keep it out of
   version control.

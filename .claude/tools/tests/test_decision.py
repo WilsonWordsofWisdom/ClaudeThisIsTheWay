@@ -287,6 +287,67 @@ class MainKeyTests(unittest.TestCase):
         m.assert_not_called()
 
 
+class ClassificationTests(unittest.TestCase):
+    """A project whose docs/PRD.md declares classified data sends nothing to the decision model."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def prd(self, line):
+        os.makedirs(os.path.join(self.dir.name, "docs"), exist_ok=True)
+        with open(os.path.join(self.dir.name, "docs", "PRD.md"), "w") as f:
+            f.write("# PRD\n\n## Data classification & regulatory regime\n\n%s\n- Regime: IM8\n" % line)
+
+    def test_classified_project_blocks_and_open_ones_do_not(self):
+        cases = {"- Classification: Restricted": "Restricted",
+                 "- Classification: **Confidential**": "Confidential",
+                 "- Classification: Sensitive-High": "Sensitive-High",
+                 "- Classification: none": None,
+                 "- Classification: Official-Open": None,
+                 "- Classification: Official Open": None,
+                 "- Classification: <none | Official-Open | Restricted>": None}  # unfilled template
+        for line, expected in cases.items():
+            self.prd(line)
+            self.assertEqual(dc.blocking_classification(self.dir.name, {}), expected, line)
+
+    def test_found_from_a_subdirectory_and_absent_prd_is_open(self):
+        sub = os.path.join(self.dir.name, "src", "app")
+        os.makedirs(sub)
+        self.assertIsNone(dc.blocking_classification(sub, {}))
+        self.prd("- Classification: Restricted")
+        self.assertEqual(dc.blocking_classification(sub, {}), "Restricted")
+
+    def test_operator_override(self):
+        self.prd("- Classification: Restricted")
+        self.assertIsNone(dc.blocking_classification(self.dir.name, {"DECISION_ALLOW_CLASSIFIED": "1"}))
+
+    def test_hook_sends_nothing_from_a_classified_project(self):
+        self.prd("- Classification: Restricted")
+        event = {"prompt": "fix the bug in auth.py", "cwd": self.dir.name}
+        out = io.StringIO()
+        with mock.patch.object(dc.OPENER, "open", return_value=fake_response(router_payload("build", 0.95, 0.1))) as m:
+            code = router.run_hook(io.StringIO(json.dumps(event)), out, ENV)
+        self.assertEqual((code, out.getvalue()), (0, ""))
+        m.assert_not_called()
+
+    def test_decide_refuses_in_a_classified_project(self):
+        self.prd("- Classification: Confidential")
+        spec = os.path.join(self.dir.name, "spec.json")
+        items = os.path.join(self.dir.name, "items.jsonl")
+        with open(spec, "w") as f:
+            json.dump({"questions": {"real": {"type": "noul", "instructions": "Concrete?"}}}, f)
+        with open(items, "w") as f:
+            f.write(json.dumps({"state": "x"}))
+        with mock.patch.object(dc.OPENER, "open") as m, \
+                mock.patch.object(decide.os, "getcwd", return_value=self.dir.name), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            code = decide.main(["--spec", spec, "--items", items, "--out", os.path.join(self.dir.name, "o")], ENV)
+        self.assertEqual(code, 4)
+        m.assert_not_called()
+        self.assertIn("Confidential", stderr.getvalue())
+
+
 class RouterTests(unittest.TestCase):
     def run_hook(self, prompt, payload=None, env=ENV, side_effect=None):
         out = io.StringIO()
@@ -379,6 +440,10 @@ class DecideTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
+        # Run as if from an unclassified project, whatever directory the tests start in.
+        cwd = mock.patch.object(decide.os, "getcwd", return_value=self.dir.name)
+        cwd.start()
+        self.addCleanup(cwd.stop)
         self.spec = self.path("spec.json", json.dumps({
             "questions": {"severity": {"type": "score", "instructions": "How severe?", "criteria": ["Low", "High"]},
                           "real": {"type": "noul", "instructions": "Concrete?"}},

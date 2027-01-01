@@ -13,6 +13,8 @@ Configuration is environment-only, so nothing secret is ever written to a file:
                       shape somewhere else (e.g. OpenRouter's /api/v1/decisions)
   DECISION_THRESHOLD  Minimum confidence the router acts on (default 0.8)
   DECISION_CACHE_DIR  Where the main-key probe result is cached (default ~/.claude/cache)
+  DECISION_ALLOW_CLASSIFIED  Set to 1 to send from a project whose docs/PRD.md declares a
+                      classification above none / Official-Open (otherwise nothing is sent)
 
 Two ways to be configured:
   1. Dedicated: DECISION_ENDPOINT + DECISION_API_KEY + DECISION_MODEL.
@@ -57,6 +59,12 @@ PROXY_REFUSED = "Tunnel connection failed"
 BLOCKED_HINT = ("A proxy refused the connection to %s. If this ran in Claude Code's Bash sandbox, "
                 "approve the network request for that host when Claude Code asks (it lasts for the "
                 "session), or run the command yourself with the ! prefix.")
+
+# Data classification: a project whose docs/PRD.md declares anything else sends nothing
+# unless the operator sets DECISION_ALLOW_CLASSIFIED=1 (see blocking_classification).
+OPEN_CLASSIFICATIONS = ("none", "official-open")
+PRD_FILE = os.path.join("docs", "PRD.md")
+CLASSIFICATION_LINE = re.compile(r"(?im)^[ \t]*[-*]?[ \t]*classification[ \t]*:[ \t]*(.+?)[ \t]*$")
 
 # The label added to every choice question so the model never has to force a pick.
 CANNOT_TELL = "cannot_tell"
@@ -211,6 +219,33 @@ def write_cache(env, cache):
             json.dump(cache, f)
     except OSError:
         pass  # no cache just means probing again next time
+
+
+def blocking_classification(start_dir, env):
+    """The project's declared data classification if it forbids sending, else None.
+
+    Looks for docs/PRD.md in `start_dir` and then its parents. No PRD, no classification
+    line, or the unfilled template placeholder means unclassified. A repo can only make
+    this stricter (by declaring a classification), never send more than it would anyway.
+    """
+    if env.get("DECISION_ALLOW_CLASSIFIED") == "1" or not start_dir:
+        return None
+    d = os.path.abspath(start_dir)
+    while True:
+        try:
+            with open(os.path.join(d, PRD_FILE), encoding="utf-8", errors="replace") as f:
+                m = CLASSIFICATION_LINE.search(f.read(200000))
+        except OSError:
+            m = False  # no PRD here: keep looking upward
+        if m is not False:
+            if not m or m.group(1).startswith("<"):
+                return None
+            value = m.group(1).strip("*`_ ")
+            return None if value.lower().replace(" ", "-").startswith(OPEN_CLASSIFICATIONS) else value
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
 
 
 def looks_secret(text):
