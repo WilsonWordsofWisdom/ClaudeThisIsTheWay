@@ -28,6 +28,7 @@ Standard library only (Python 3.9+), so there is no third-party package to vet.
 
 import http.client
 import json
+import math
 import os
 import re
 import time
@@ -269,8 +270,10 @@ def call(cfg, state, questions, timeout=3.0, retries=0, backoff=1.0):
 def check_answer(question, answer):
     """Raise DecisionError unless `answer` is a well-formed answer to `question`.
 
-    The response is untrusted: a choice must be one of the options we supplied and
-    probabilities must lie in [0, 1], so nothing the API invents reaches Claude.
+    The response is untrusted: a choice must be one of the options we supplied, and every
+    number (including each probability) must be finite and in range, so NaN or Infinity
+    can't slip past a threshold. Only probabilities_of() passes probabilities on, keyed by
+    labels we supplied, so no text the API invents reaches Claude.
     """
     kind = question.get("type")
     if isinstance(answer, dict) and answer.get("type") == "refusal":
@@ -279,22 +282,50 @@ def check_answer(question, answer):
         raise DecisionError("answer type does not match question")
     try:
         if kind == "noul":
-            ok = 0.0 <= float(answer["noul"]) <= 1.0
+            ok = is_unit(answer["noul"])
         elif kind == "choice":
-            criteria = question.get("criteria") or {}
-            options = criteria.keys() if isinstance(criteria, dict) else criteria
-            ok = answer["choice"] in options
+            ok = answer["choice"] in labels_of(question)
         elif kind == "score":
             levels = question.get("criteria") or []
-            ok = 0.0 <= float(answer["score"]) <= max(len(levels) - 1, 0)
+            score = float(answer["score"])
+            ok = math.isfinite(score) and 0.0 <= score <= max(len(levels) - 1, 0)
         else:
             ok = False
         if "confidence" in answer:
-            ok = ok and 0.0 <= float(answer["confidence"]) <= 1.0
-    except (KeyError, TypeError, ValueError):
+            ok = ok and is_unit(answer["confidence"])
+        if "probabilities" in answer:
+            probs = answer["probabilities"]
+            ok = ok and isinstance(probs, dict) and all(is_unit(v) for v in probs.values())
+    except (KeyError, TypeError, ValueError, ArithmeticError):
         ok = False
     if not ok:
         raise DecisionError("answer out of range for question")
+
+
+def is_unit(x):
+    """A finite number in [0, 1]. bool is excluded; NaN and Infinity fail."""
+    if isinstance(x, bool):
+        return False
+    f = float(x)
+    return math.isfinite(f) and 0.0 <= f <= 1.0
+
+
+def labels_of(question):
+    """The answer labels we supplied: choice options, or score levels by name or index."""
+    criteria = question.get("criteria") or {}
+    if question.get("type") == "choice":
+        return list(criteria.keys() if isinstance(criteria, dict) else criteria)
+    if question.get("type") == "score":
+        return list(criteria) + [str(i) for i in range(len(criteria))]
+    return []
+
+
+def probabilities_of(question, answer):
+    """The answer's probabilities, keeping only labels we supplied (call after check_answer)."""
+    probs = answer.get("probabilities")
+    if not isinstance(probs, dict):
+        return None
+    return {k: float(probs[k]) for k in labels_of(question) if k in probs}
 
 
 def value_of(answer):

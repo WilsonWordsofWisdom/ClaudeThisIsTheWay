@@ -95,8 +95,8 @@ def judge(cfg, state, questions, thresholds, shuffle=False):
         raw, tokens = ask(cfg, state, questions)
         answers = {name: {"value": dc.value_of(raw[name]),
                           "confidence": round(dc.confidence_of(raw[name]), 4),
-                          "probabilities": raw[name].get("probabilities")}
-                   for name in questions}
+                          "probabilities": dc.probabilities_of(q, raw[name])}
+                   for name, q in questions.items()}
     except dc.Refusal:
         return {"bucket": "human", "answers": {}, "reason": "the model refused to answer"}, 0
     except dc.Blocked:

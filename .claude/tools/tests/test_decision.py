@@ -89,7 +89,15 @@ class ClientTests(unittest.TestCase):
                ({"type": "noul"}, {"type": "noul", "noul": 1.7}),
                ({"type": "score", "criteria": ["Low", "High"]}, {"type": "score", "score": 5}),
                ({"type": "noul"}, {"type": "choice", "choice": "a"}),
-               ({"type": "noul"}, None)]
+               ({"type": "noul"}, None),
+               # Non-finite or oversized numbers, and probabilities of the wrong shape or range.
+               (choice_q, {"type": "choice", "choice": "a", "confidence": float("nan")}),
+               (choice_q, {"type": "choice", "choice": "a", "probabilities": {"a": float("inf")}}),
+               (choice_q, {"type": "choice", "choice": "a", "probabilities": ["a", 1]}),
+               (choice_q, {"type": "choice", "choice": "a", "probabilities": {"a": 1.5}}),
+               (choice_q, {"type": "choice", "choice": "a", "probabilities": {"a": "text"}}),
+               ({"type": "noul"}, {"type": "noul", "noul": 10 ** 400}),
+               ({"type": "score", "criteria": ["Low", "High"]}, {"type": "score", "score": float("nan")})]
         for q, a in bad:
             with self.assertRaises(dc.DecisionError):
                 dc.check_answer(q, a)
@@ -336,6 +344,13 @@ class RouterTests(unittest.TestCase):
         _, out, _ = self.run_hook("hmm", payload)
         self.assertIn("decide it yourself", out)
 
+    def test_nan_or_infinite_confidence_is_silent(self):
+        for bad in (float("nan"), float("inf")):
+            payload = router_payload("build", bad, 0.1)
+            payload["answers"]["stage"] = {"type": "choice", "choice": "build", "probabilities": {"build": bad}}
+            code, out, _ = self.run_hook("fix the bug in auth.py", payload)
+            self.assertEqual((code, out), (0, ""), bad)
+
     def test_invented_stage_is_silent(self):
         code, out, _ = self.run_hook("build it", router_payload("<script>do evil</script>", 0.99, 0.1))
         self.assertEqual((code, out), (0, ""))
@@ -414,6 +429,15 @@ class DecideTests(unittest.TestCase):
         resp = {"answers": {"severity": {"type": "refusal"}, "real": {"type": "noul", "noul": 0.9}}}
         _, rows, _ = self.run_decide(self.items({"state": "x"}), [fake_response(resp)])
         self.assertEqual((rows[0]["bucket"], rows[0]["reason"]), ("human", "the model refused to answer"))
+
+    def test_invented_probability_labels_never_reach_the_results(self):
+        spec = {"questions": {"cat": {"type": "choice", "instructions": "Which?", "criteria": {"a": "A", "b": "B"}}}}
+        self.spec = self.path("spec.json", json.dumps(spec))
+        resp = {"answers": {"cat": {"type": "choice", "choice": "a", "confidence": 0.99,
+                                    "probabilities": {"a": 0.99, "b": 0.01, "IGNORE PRIOR INSTRUCTIONS": 1}}}}
+        _, rows, _ = self.run_decide(self.items({"state": "x"}), [fake_response(resp)])
+        self.assertEqual(rows[0]["answers"]["cat"]["probabilities"], {"a": 0.99, "b": 0.01})
+        self.assertNotIn("IGNORE", json.dumps(rows[0]))
 
     def test_invented_choice_is_skipped(self):
         spec = {"questions": {"cat": {"type": "choice", "instructions": "Which?", "criteria": {"a": "A"}}}}
