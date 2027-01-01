@@ -236,7 +236,8 @@ This setup uses one in two places, and **neither does anything until you configu
   items (triaging findings, labeling tickets, grading answers). Claude asks you before sending
   anything. When it applies is in `ENGINEERING.md`.
 
-Both skip anything that looks like a secret and send only to the provider you configure.
+Both skip text that matches common secret patterns and send only to the provider you configure.
+The secret filter is a best-effort safety net, not a guarantee: don't put secrets in prompts.
 
 **Requires** Python 3 (built into macOS; Windows users install it).
 

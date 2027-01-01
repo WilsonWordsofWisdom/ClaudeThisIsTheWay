@@ -39,7 +39,18 @@ FAKE_SECRETS = [
     fake("pass", "word = ", "hunter2abc"),
     fake("gh", "p_", "a" * 36),
     fake("postgres://", "user:", "s3cret", "@db.example.com"),
+    fake("AZURE_OPENAI_API", "_KEY=", "0123456789abcdef0123456789abcdef"),
+    fake("DB_PASS", "WORD=", "hunter2hunter2"),
+    fake("GITHUB_TO", "KEN=", "abcdef123456"),
+    fake('{"pass', 'word": "', 'hunter2hunter2"}'),
+    fake('{"api', '_key": "', 'abcdef123456"}'),
+    fake("Authorization: Bear", "er ", "abcdefghijklmnopqrstuvwxyz012345"),
+    fake("AI", "za", "A" * 35),
+    fake("sk_", "live_", "a" * 24),
+    fake("npm", "_", "a" * 36),
 ]
+NOT_SECRETS = ["tokens: 12 used today", "password reset email sent", "We use a tokenizer here",
+               "the api key is in the vault", "fix the bug in auth.py"]
 
 
 def fake_response(payload):
@@ -104,6 +115,8 @@ class ClientTests(unittest.TestCase):
         for text in FAKE_SECRETS:
             self.assertTrue(dc.looks_secret(text), text)
         self.assertFalse(dc.looks_secret("Please refactor the login handler"))
+        for text in NOT_SECRETS:
+            self.assertFalse(dc.looks_secret(text), text)
 
     def test_cannot_tell_added_to_choice_only(self):
         q = dc.with_cannot_tell({"a": {"type": "choice", "criteria": {"x": "X"}}, "b": {"type": "noul"}})

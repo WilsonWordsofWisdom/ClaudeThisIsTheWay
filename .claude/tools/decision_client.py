@@ -69,7 +69,13 @@ SECRET_PATTERNS = [
     re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b"),              # Slack tokens
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),                     # sk- style API keys
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),  # JWT
-    re.compile(r"(?i)\b(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S{6,}"),
+    # Keyword assignments. No leading \b, so prefixed names (DB_PASSWORD=, AZURE_OPENAI_API_KEY=)
+    # match; the optional quotes cover JSON and quoted config ("password": "...").
+    re.compile(r"(?i)(password|passwd|secret|api[_-]?key|token|access[_-]?key)[\"']?\s*[:=]\s*[\"']?[^\s\"']{6,}"),
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),                   # Authorization: Bearer ...
+    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),                               # Google API keys
+    re.compile(r"\b[rs]k_(live|test)_[A-Za-z0-9]{16,}"),                    # Stripe keys
+    re.compile(r"\bnpm_[A-Za-z0-9]{36}\b"),                                 # npm tokens
     re.compile(r"(?i)\b(AccountKey|SharedAccessKey)=[A-Za-z0-9+/=]{20,}"),  # Azure connection strings
     re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s@]{4,}@"),         # user:pass@host URLs
 ]
