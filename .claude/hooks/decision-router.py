@@ -101,7 +101,10 @@ def run_hook(stdin, stdout, env=None):
     if not prompt.strip() or dc.looks_secret(prompt):
         return 0
     # The session id lets a main-key gateway probe run once per session, not on every prompt.
-    cfg = dc.config_from_env(env, session_id=event.get("session_id"))
+    try:
+        cfg = dc.config_from_env(env, session_id=event.get("session_id"))
+    except dc.DecisionError:
+        return 0
     if cfg is None:
         return 0
     try:
@@ -115,7 +118,11 @@ def run_hook(stdin, stdout, env=None):
 
 def run_eval(path, env=None):
     """Score the router on labeled prompts and print the go/no-go result. Returns 0 on GO."""
-    cfg = dc.config_from_env(env)
+    try:
+        cfg = dc.config_from_env(env)
+    except dc.Blocked as e:
+        print(dc.BLOCKED_HINT % e)
+        return 2
     if cfg is None:
         print("Not configured: set DECISION_MODEL plus either DECISION_ENDPOINT and DECISION_API_KEY, "
               "or a main-model gateway (ANTHROPIC_BASE_URL) that serves decisions.")
@@ -131,6 +138,9 @@ def run_eval(path, env=None):
         start = time.perf_counter()
         try:
             resp = dc.call(cfg, row["prompt"][:MAX_PROMPT_CHARS], questions(), timeout=TIMEOUT_SECONDS)
+        except dc.Blocked as e:
+            print(dc.BLOCKED_HINT % e)
+            return 2
         except dc.DecisionError:
             errors += 1
             continue

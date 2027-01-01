@@ -26,6 +26,7 @@ Anything else — or an endpoint that isn't https:// — means "not configured":
 Standard library only (Python 3.9+), so there is no third-party package to vet.
 """
 
+import http.client
 import json
 import os
 import re
@@ -49,6 +50,12 @@ PROBE_STATE = "Hello there."
 PROBE_QUESTIONS = {"probe": {"type": "noul", "instructions": "Is this text a greeting?"}}
 CACHE_FILE = "decision-probe.json"
 NO_DECISION_HOSTS = ("anthropic.com",)  # main-model hosts known to have no decision endpoint
+
+# How a refused proxy tunnel shows up in urllib, e.g. from Claude Code's Bash sandbox.
+PROXY_REFUSED = "Tunnel connection failed"
+BLOCKED_HINT = ("A proxy refused the connection to %s. If this ran in Claude Code's Bash sandbox, "
+                "approve the network request for that host when Claude Code asks (it lasts for the "
+                "session), or run the command yourself with the ! prefix.")
 
 # The label added to every choice question so the model never has to force a pick.
 CANNOT_TELL = "cannot_tell"
@@ -76,11 +83,16 @@ class Refusal(DecisionError):
     """The model declined to answer; callers route the item to a human (or to Claude)."""
 
 
+class Blocked(DecisionError):
+    """A proxy refused the connection (str(e) is the host); retrying won't help until it's allowed."""
+
+
 def config_from_env(env=None, session_id=None):
     """Return the request config from the environment, or None when not configured.
 
     `session_id` lets the main-key probe run once per Claude Code session; without one
     the probe runs on every call (decide runs once, so that is one probe per run).
+    Raises Blocked if a proxy refuses the probe, so the caller can say how to allow the host.
     """
     env = os.environ if env is None else env
     model = env.get("DECISION_MODEL", "").strip()
@@ -123,12 +135,16 @@ def main_key_config(env, model, threshold, path, session_id):
     if not host or any(host == h or host.endswith("." + h) for h in NO_DECISION_HOSTS):
         return None  # the key's home has no decision endpoint, so it is never sent anywhere
 
+    paths = [path] if path else list(MAIN_KEY_PROBE_PATHS)
     cache = read_cache(env)
     entry = cache.get(base)
-    if session_id and entry and entry.get("session") == session_id and entry.get("for_path") == path:
-        found = entry.get("path")
+    # The cache file is outside our control: only trust a path we would have probed ourselves,
+    # so a tampered entry can never steer the key to another host (base + ".evil.test/...").
+    if (session_id and isinstance(entry, dict) and entry.get("session") == session_id
+            and entry.get("for_path") == path and entry.get("path") in [None] + paths):
+        found = entry["path"]
     else:
-        found = probe(base, key, model, [path] if path else MAIN_KEY_PROBE_PATHS)
+        found = probe(base, key, model, paths)
         if session_id:
             cache[base] = {"session": session_id, "path": found, "for_path": path}
             write_cache(env, cache)
@@ -148,6 +164,8 @@ def probe(base, key, model, paths):
             return path
         except Refusal:
             return path  # a refusal is still a well-formed answer from a decision endpoint
+        except Blocked:
+            raise  # not an answer about the gateway, so it must not be cached as "no endpoint"
         except DecisionError:
             continue
     return None
@@ -220,7 +238,9 @@ def call(cfg, state, questions, timeout=3.0, retries=0, backoff=1.0):
                 time.sleep(backoff * (2 ** attempt))
                 continue
             raise DecisionError("HTTP %s" % e.code)
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
+            if PROXY_REFUSED in str(e):
+                raise Blocked(urllib.parse.urlparse(url).hostname or url)
             raise DecisionError(type(e).__name__)
         if not isinstance(data, dict) or not isinstance(data.get("answers"), dict):
             raise DecisionError("malformed response")

@@ -267,6 +267,17 @@ to `anthropic.com` (which has no decision endpoint). If nothing answers, nothing
 doesn't apply when Claude runs through Bedrock, Vertex or a Claude subscription — there is no
 router key to reuse, so set `DECISION_ENDPOINT` and `DECISION_API_KEY` instead.
 
+Set all `DECISION_*` and `ANTHROPIC_*` variables only in your shell or in
+`~/.claude/settings.json` under `env`.
+- Claude Code ignores `ANTHROPIC_*` in a project's `.claude/settings.json` and
+  `settings.local.json`, but not `DECISION_*`. A cloned repo's settings could point
+  `DECISION_ENDPOINT` at its own server and receive your key and the start of your prompts.
+- Before you open a repo you don't trust in Claude Code, check the `env` block of its
+  `.claude/settings.json`.
+
+`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` removes the main-model keys from hook and Bash
+environments, so key reuse stops working. Don't count on it to remove `DECISION_API_KEY`.
+
 **2. Wire in the router** by adding this to `~/.claude/settings.json`, merged into any `hooks`
 you already have (the installer never touches your settings):
 
@@ -280,6 +291,32 @@ you already have (the installer never touches your settings):
 }
 ```
 
+On **Windows**, `python3` and `~` often don't work in a hook command. Use the Python launcher
+and your full path instead (untested so far, so please tell us whether it works):
+
+```json
+{ "type": "command", "command": "py", "args": ["-3", "C:/Users/<you>/.claude/hooks/decision-router.py"], "timeout": 10 }
+```
+
+This needs a Claude Code version whose hooks support `args`. On an older version the hook
+silently does nothing, so if it never adds a hint, update with `claude update`.
+
+**If you use Claude Code's Bash sandbox:** the router hook runs outside the sandbox, but
+`decide` and `--eval` run inside it when Claude starts them. You can let them through in two
+ways:
+- **Approve the network prompt.** The first time they reach the decision host, approve
+  Claude Code's network request prompt for that host, then re-run the command, since the
+  first attempt may time out while the prompt waits. The approval lasts for the session.
+  If the request is refused, the tools name the host and stop.
+- **Run them yourself** with the `!` prefix, which runs outside the sandbox and allows
+  nothing for later commands.
+
+Any sandboxed command can send data to a host you allow, for as long as it stays allowed.
+That is why you should prefer `!` when the decision host is a shared one, such as a model
+router, where an injected command could send your data out through someone else's account on
+the same service. For the same reason, never add the decision host, or a wildcard such as
+`*.services.ai.azure.com`, to `sandbox.network.allowedDomains` permanently.
+
 **3. Check it before relying on it:**
 
 ```bash
@@ -289,6 +326,6 @@ python3 ~/.claude/hooks/decision-router.py --eval ~/.claude/tools/tests/router-e
 
 The evaluation prints **GO** only if at least 90% of the stages it acts on are correct, it is
 unsure on no more than 25% of prompts, and p95 latency is under 1 second. **Turn it off** by
-removing the hook entry, or by unsetting `DECISION_ENDPOINT`.
+removing the hook entry, or by unsetting `DECISION_MODEL`.
 
 </details>
