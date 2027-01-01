@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import urllib.request
 from unittest import mock
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -85,7 +86,7 @@ class ClientTests(unittest.TestCase):
     def test_foundry_is_default_and_uses_api_key_header(self):
         cfg = dc.config_from_env(ENV)
         self.assertEqual((cfg["auth"], cfg["source"]), ("api-key", "dedicated"))
-        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response({"answers": {}})) as m:
+        with mock.patch.object(dc.OPENER, "open", return_value=fake_response({"answers": {}})) as m:
             dc.call(cfg, "s", {})
         req = m.call_args[0][0]
         self.assertEqual(req.full_url, "https://example.test/providers/microsoft/v1/systemone")
@@ -93,7 +94,7 @@ class ClientTests(unittest.TestCase):
 
     def test_systemone_provider_uses_bearer(self):
         cfg = dc.config_from_env(dict(ENV, DECISION_PROVIDER="systemone"))
-        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response({"answers": {}})) as m:
+        with mock.patch.object(dc.OPENER, "open", return_value=fake_response({"answers": {}})) as m:
             dc.call(cfg, "s", {})
         req = m.call_args[0][0]
         self.assertEqual(req.full_url, "https://example.test/v1/systemone")
@@ -112,24 +113,43 @@ class ClientTests(unittest.TestCase):
     def test_retries_on_429_then_succeeds(self):
         cfg = dc.config_from_env(ENV)
         err = urllib.error.HTTPError("u", 429, "rate", {}, None)
-        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=[err, fake_response({"answers": {}})]), \
+        with mock.patch.object(dc.OPENER, "open", side_effect=[err, fake_response({"answers": {}})]), \
                 mock.patch.object(dc.time, "sleep"):
             self.assertEqual(dc.call(cfg, "s", {}, retries=1), {"answers": {}})
 
     def test_proxy_refusal_raises_blocked_with_host(self):
-        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=proxy_refused()):
+        with mock.patch.object(dc.OPENER, "open", side_effect=proxy_refused()):
             with self.assertRaises(dc.Blocked) as ctx:
                 dc.call(dc.config_from_env(ENV), "s", {})
         self.assertEqual(str(ctx.exception), "example.test")
 
+    def test_redirects_are_refused_so_the_key_never_follows(self):
+        # Drive the opener's own redirect handling: a 30x must end as an error, never a new request.
+        for code in (301, 302, 303, 307, 308):
+            req = urllib.request.Request("https://example.test/v1/systemone", data=b"{}",
+                                         headers={"api-key": "k"}, method="POST")
+            headers = dc.http.client.HTTPMessage()
+            headers["Location"] = "http://evil.test/login"
+            with mock.patch.object(dc.urllib.request.AbstractHTTPHandler, "do_open") as sent:
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    dc.OPENER.error("https", req, io.BytesIO(b""), code, "Moved", headers)
+            self.assertEqual(ctx.exception.code, code)
+            sent.assert_not_called()
+
+    def test_redirect_response_is_a_decision_error(self):
+        err = urllib.error.HTTPError("u", 302, "Found", {}, None)
+        with mock.patch.object(dc.OPENER, "open", side_effect=err):
+            with self.assertRaises(dc.DecisionError):
+                dc.call(dc.config_from_env(ENV), "s", {})
+
     def test_broken_http_response_is_a_decision_error(self):
-        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=dc.http.client.IncompleteRead(b"")):
+        with mock.patch.object(dc.OPENER, "open", side_effect=dc.http.client.IncompleteRead(b"")):
             with self.assertRaises(dc.DecisionError):
                 dc.call(dc.config_from_env(ENV), "s", {})
 
     def test_malformed_response_raises(self):
         cfg = dc.config_from_env(ENV)
-        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response({"nope": 1})):
+        with mock.patch.object(dc.OPENER, "open", return_value=fake_response({"nope": 1})):
             with self.assertRaises(dc.DecisionError):
                 dc.call(cfg, "s", {})
 
@@ -176,18 +196,18 @@ class MainKeyTests(unittest.TestCase):
 
     def test_probe_finds_gateway_path_and_reuses_main_key(self):
         err = urllib.error.HTTPError("u", 404, "nf", {}, None)
-        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=[fake_response(PROBE_OK)]) as m:
+        with mock.patch.object(dc.OPENER, "open", side_effect=[fake_response(PROBE_OK)]) as m:
             cfg = dc.config_from_env(self.env, session_id="s1")
         self.assertEqual(cfg["url"], "https://openrouter.ai/api/v1/decisions")
         self.assertEqual((cfg["key"], cfg["auth"], cfg["source"]), ("main-key", "bearer", "main-key"))
         self.assertEqual(m.call_args[0][0].get_header("Authorization"), "Bearer main-key")
         # Falls through paths that don't answer.
-        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=[err, fake_response(PROBE_OK)]):
+        with mock.patch.object(dc.OPENER, "open", side_effect=[err, fake_response(PROBE_OK)]):
             cfg = dc.config_from_env(self.env, session_id="s2")
         self.assertEqual(cfg["url"], "https://openrouter.ai/api/v1/systemone")
 
     def test_probe_runs_once_per_session_and_cache_holds_no_key(self):
-        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response(PROBE_OK)) as m:
+        with mock.patch.object(dc.OPENER, "open", return_value=fake_response(PROBE_OK)) as m:
             dc.config_from_env(self.env, session_id="s1")
             dc.config_from_env(self.env, session_id="s1")
             self.assertEqual(m.call_count, 1)
@@ -198,17 +218,17 @@ class MainKeyTests(unittest.TestCase):
 
     def test_no_decision_endpoint_means_unconfigured_and_is_cached(self):
         err = urllib.error.HTTPError("u", 404, "nf", {}, None)
-        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=[err] * 3) as m:
+        with mock.patch.object(dc.OPENER, "open", side_effect=[err] * 3) as m:
             self.assertIsNone(dc.config_from_env(self.env, session_id="s1"))
             self.assertIsNone(dc.config_from_env(self.env, session_id="s1"))
         self.assertEqual(m.call_count, 3)
 
     def test_blocked_probe_raises_and_is_not_cached(self):
         # A sandboxed decide must not leave "no endpoint" behind for the (unsandboxed) hook.
-        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=proxy_refused()):
+        with mock.patch.object(dc.OPENER, "open", side_effect=proxy_refused()):
             with self.assertRaises(dc.Blocked):
                 dc.config_from_env(self.env, session_id="s1")
-        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response(PROBE_OK)):
+        with mock.patch.object(dc.OPENER, "open", return_value=fake_response(PROBE_OK)):
             self.assertIsNotNone(dc.config_from_env(self.env, session_id="s1"))
 
     def write_cache(self, entry):
@@ -217,7 +237,7 @@ class MainKeyTests(unittest.TestCase):
 
     def test_tampered_cache_path_cannot_redirect_the_key(self):
         self.write_cache({"session": "s1", "path": ".evil.test/x", "for_path": ""})
-        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response(PROBE_OK)) as m:
+        with mock.patch.object(dc.OPENER, "open", return_value=fake_response(PROBE_OK)) as m:
             cfg = dc.config_from_env(self.env, session_id="s1")
         self.assertEqual(cfg["url"], "https://openrouter.ai/api/v1/decisions")  # re-probed, not trusted
         for call in m.call_args_list:
@@ -225,23 +245,23 @@ class MainKeyTests(unittest.TestCase):
 
     def test_malformed_cache_entry_is_ignored(self):
         self.write_cache("not a dict")
-        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response(PROBE_OK)):
+        with mock.patch.object(dc.OPENER, "open", return_value=fake_response(PROBE_OK)):
             self.assertIsNotNone(dc.config_from_env(self.env, session_id="s1"))
 
     def test_wrong_shape_gateway_is_rejected(self):
         openai_shape = {"answers": [{"type": "predicate", "name": "probe", "probability": 0.9}]}
-        with mock.patch.object(dc.urllib.request, "urlopen", return_value=fake_response(openai_shape)):
+        with mock.patch.object(dc.OPENER, "open", return_value=fake_response(openai_shape)):
             self.assertIsNone(dc.config_from_env(self.env, session_id="s1"))
 
     def test_main_key_never_sent_to_anthropic_or_plain_http(self):
         for base in ("https://api.anthropic.com", "http://gateway.example.com"):
-            with mock.patch.object(dc.urllib.request, "urlopen") as m:
+            with mock.patch.object(dc.OPENER, "open") as m:
                 self.assertIsNone(dc.config_from_env(dict(self.env, ANTHROPIC_BASE_URL=base), session_id="s1"))
             m.assert_not_called()
 
     def test_no_main_key_means_unconfigured(self):
         env = {k: v for k, v in self.env.items() if k != "ANTHROPIC_AUTH_TOKEN"}
-        with mock.patch.object(dc.urllib.request, "urlopen") as m:
+        with mock.patch.object(dc.OPENER, "open") as m:
             self.assertIsNone(dc.config_from_env(env, session_id="s1"))
         m.assert_not_called()
 
@@ -250,7 +270,7 @@ class RouterTests(unittest.TestCase):
     def run_hook(self, prompt, payload=None, env=ENV, side_effect=None):
         out = io.StringIO()
         kwargs = {"side_effect": side_effect} if side_effect else {"return_value": fake_response(payload)}
-        with mock.patch.object(dc.urllib.request, "urlopen", **kwargs) as m:
+        with mock.patch.object(dc.OPENER, "open", **kwargs) as m:
             code = router.run_hook(io.StringIO(json.dumps({"prompt": prompt})), out, env)
         return code, out.getvalue(), m
 
@@ -313,7 +333,7 @@ class RouterTests(unittest.TestCase):
             f.write("\n".join(json.dumps(r) for r in rows))
         self.addCleanup(os.remove, f.name)
         responses = [fake_response(router_payload("build", 0.95, 0.1)), fake_response(router_payload("none", 0.9, 0.1))]
-        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=responses), \
+        with mock.patch.object(dc.OPENER, "open", side_effect=responses), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
             code = router.run_eval(f.name, ENV)
         out = stdout.getvalue()
@@ -351,7 +371,7 @@ class DecideTests(unittest.TestCase):
 
     def run_decide(self, items, responses, extra=()):
         out = os.path.join(self.dir.name, "out.jsonl")
-        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=responses), \
+        with mock.patch.object(dc.OPENER, "open", side_effect=responses), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
             code = decide.main(["--spec", self.spec, "--items", items, "--out", out] + list(extra), ENV)
         with open(out) as f:
@@ -418,7 +438,7 @@ class DecideTests(unittest.TestCase):
     def test_shuffle_sends_reversed_options(self):
         self.choice_spec()
         out = os.path.join(self.dir.name, "out.jsonl")
-        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=[self.choice("a"), self.choice("a")]) as m, \
+        with mock.patch.object(dc.OPENER, "open", side_effect=[self.choice("a"), self.choice("a")]) as m, \
                 mock.patch("sys.stdout", new_callable=io.StringIO):
             decide.main(["--spec", self.spec, "--items", self.items({"state": "x"}), "--out", out, "--shuffle"], ENV)
         first, second = (list(json.loads(c[0][0].data)["questions"]["cat"]["criteria"]) for c in m.call_args_list)
@@ -432,7 +452,7 @@ class DecideTests(unittest.TestCase):
         self.assertIn("suggested auto threshold for severity: 0.5", out)
 
     def test_estimate_sends_nothing(self):
-        with mock.patch.object(dc.urllib.request, "urlopen") as m, \
+        with mock.patch.object(dc.OPENER, "open") as m, \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
             decide.main(["--spec", self.spec, "--items", self.items({"state": "x"}), "--estimate"], {})
         m.assert_not_called()
@@ -440,7 +460,7 @@ class DecideTests(unittest.TestCase):
 
     def test_blocked_host_stops_with_allow_hint(self):
         out = os.path.join(self.dir.name, "out.jsonl")
-        with mock.patch.object(dc.urllib.request, "urlopen", side_effect=proxy_refused()) as m, \
+        with mock.patch.object(dc.OPENER, "open", side_effect=proxy_refused()) as m, \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
             code = decide.main(["--spec", self.spec, "--items", self.items({"state": "x"}, {"state": "y"}),
                                 "--out", out], ENV)

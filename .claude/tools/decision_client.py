@@ -75,6 +75,18 @@ SECRET_PATTERNS = [
 ]
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect. urllib's default re-sends the auth header to whatever host a
+    3xx names (even over http), so a gateway redirecting an unknown path to a login page
+    would receive the key. A refused redirect surfaces as an HTTP 3xx error instead."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)  # still honours proxy settings (e.g. the sandbox)
+
+
 class DecisionError(Exception):
     """Any failure talking to the decision API; callers fail open on it."""
 
@@ -231,7 +243,7 @@ def call(cfg, state, questions, timeout=3.0, retries=0, backoff=1.0):
     for attempt in range(retries + 1):
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with OPENER.open(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             if e.code == 429 and attempt < retries:
